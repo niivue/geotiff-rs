@@ -19,4 +19,20 @@ mkdir -p node_modules/@niivue && ln -s "$MONO/packages/niivue" node_modules/@nii
 name=$(bun -e "console.log(require('geotiff/package.json').name)")
 [ "$name" = "@niivue/geotiff" ] || { echo "geotiff resolved to $name"; exit 1; }
 bun test src/tiff.test.ts
+# Pool in Bun (upstream hangs here: Bun rejects its long data: worker URL).
+cat > pool-smoke.mjs <<'JS'
+import { readFileSync } from 'fs';
+import { fromArrayBuffer, Pool } from 'geotiff';
+const b = readFileSync(process.argv[2]);
+const image = await (await fromArrayBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))).getImage(0);
+const pool = new Pool(2);
+const timer = setTimeout(() => { console.error('Pool hung'); process.exit(1); }, 20000);
+const [plain, pooled] = [await image.readRGB({ interleave: true }), await image.readRGB({ interleave: true, pool })];
+clearTimeout(timer);
+await pool.destroy();
+if (!plain.every((v, i) => v === pooled[i])) { console.error('Pool output differs'); process.exit(1); }
+console.log('bun pool ok');
+process.exit(0);
+JS
+bun pool-smoke.mjs "$ROOT/test/core/rgb_jpeg_rgb_tiled.tif"
 bunx tsc --noEmit -p . && echo "typecheck ok"

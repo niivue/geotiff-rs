@@ -21,6 +21,18 @@ A drop-in for `geotiff` in NiiVue's `nv-ext-tile` only, not a general drop-in. S
 - Deflate verifies Adler-32 on complete streams (as pako); a stream cut off at the tile-size cap is kept unverified.
 - The writer is still present but is unsupported and out of scope.
 
+## Compatibility limits
+
+A NiiVue drop-in, not a general one. Supported: the TIFF/SVS read path used by
+`@niivue/nv-ext-tile` (pyramids, tiles, windows, `readRGB`/`readRasters`, Pool,
+abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
+
+- Aperio JPEG 2000 (compression 33003/33005); old-style JPEG (6).
+- 12-bit and lossless JPEG throw (upstream's JS decoder handled 12-bit).
+- NDPI pyramids are single-JPEG strips, not tiles; nv-ext-tile rejects them.
+- The writer (`writeArrayBuffer`) still ships, untested and unsupported.
+- Pool works in browsers, Node and Bun (upstream hangs in Bun).
+
 ## Codecs
 
 | Tag | Codec | Implementation |

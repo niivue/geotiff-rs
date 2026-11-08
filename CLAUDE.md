@@ -12,7 +12,8 @@ Build `@niivue/geotiff`: geotiff.js v3.1.0 with a Rust/WASM decode core, as a dr
 - M3 done: typed-array fast path in `_readRaster` (was 69% of SVS readRGB); LZW (weezl), Deflate (miniz_oxide), PackBits in Rust with predictor fused, output capped at tile size (`rust/src/codecs.rs`, `src/compression/wasmcodec.js`). readRasters 4–14× vs upstream (README table, `npm run bench:read`). Rejected: zlib-rs (−1 ms, +13.5 KB gz), DecompressionStream (slower per block, uncapped; faster only with all blocks in flight — recheck in browsers at M6), ruzstd (zstddec is already WASM).
 - M5 done (Pool posts compiled Module; worker 250 KB). M6 done (`npm run bench`, `check:size`; browsers 5–14x on WSI; DecompressionStream slower in all engines). M4 `[~]`: rerun `npm run bench:openslide` once `/Volumes/TB5/openslide` finishes downloading (Philips/Ventana/Trestle/Leica pending).
 - M7 done: `npm run test:mono` (`scripts/mono-acceptance.sh`) — isolated mono worktree, all `geotiff` dependents on the packed tarball (one hoisted copy), nv-ext-tile 76/76 + typecheck + build, demo under `/a/b/demo/` in 3 browsers by URL and file (18/18), core chunk fetched only once a TIFF opens. Pool compiles/posts the core lazily (first pooled decode).
-- Next: finish M4 (OpenSlide rerun when download completes), M8 release prep (artifact for review, stop). M9 publish only with owner approval.
+- M8 done: notices, README limits, tarball reviewed, clean consumers (Node; Bun incl. Pool). Bun Pool fix: worker wrapper uses a Blob URL in Bun (`rollup.worker.config.js`).
+- Next: finish M4 (rerun `npm run bench:openslide` when the download completes; unzip the 22 zips first). M9 publish only with explicit owner approval of version 3.1.0 and the tarball.
 - Then M4 remaining codecs, M5 pool (post the compiled Module to workers), M6 bench/size, M7 packed drop-in in an isolated mono worktree, M8 release prep.
 - M9 publish needs explicit owner approval of a specific artifact and version.
 

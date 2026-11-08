@@ -28,7 +28,9 @@ import Worker from 'web-worker';
 
 export default function create() {
   const source = ${JSON.stringify(code)};
-  return new Worker(typeof Buffer !== 'undefined' 
+  // Node's web-worker needs a data: URL; Bun rejects one this long
+  // (NameTooLong), so Bun and browsers get a Blob URL.
+  return new Worker(typeof Buffer !== 'undefined' && typeof Bun === 'undefined'
     ? 'data:application/javascript;base64,' + Buffer.from(source, 'binary').toString('base64')
     : URL.createObjectURL(new Blob([source], { type: 'application/javascript' })));
 }`;
