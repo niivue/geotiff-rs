@@ -268,7 +268,11 @@ describe('core: Pool workers (compiled WASM module posted by the pool)', () => {
   });
 });
 
+// Skipped in a GEOTIFF_J2K=0 build (module omitted; hosts register their own decoder).
+const j2kBuilt = async () => !!(await import('../dist-module/wasm/j2k.wasm.js')).default;
+
 describe('core: JPEG 2000 tiles (separate WASM module)', () => {
+  before(async function () { if (!await j2kBuilt()) this.skip(); });
   // Lossless OpenJPEG codestreams of the core image: decode must be exact.
   for (const [name, compression, bits, base] of [
     ['rgb.j2k', 33005, [8, 8, 8], 'rgb'], ['rgb.j2k', 34712, [8, 8, 8], 'rgb'], ['gray.j2k', 34712, [8], 'gray'],
@@ -310,6 +314,7 @@ describe('core: JPEG 2000 tiles (separate WASM module)', () => {
 });
 
 describe('core: JPEG 2000 in Pool workers (j2k module posted on first use)', () => {
+  before(async function () { if (!await j2kBuilt()) this.skip(); });
   it('matches the main thread', async () => {
     const { Pool } = await import('../dist-module/geotiff.js');
     const pool = new Pool(2);
@@ -318,5 +323,143 @@ describe('core: JPEG 2000 in Pool workers (j2k module posted on first use)', () 
     const pooled = await image.readRasters({ interleave: true, pool });
     await pool.destroy();
     expect(maxDiff(pooled, await raster('rgb'))).to.equal(0);
+  });
+});
+
+describe('core: whole-port audit regressions', () => {
+  it('settles reads in flight when the pool is destroyed', async () => {
+    const { Pool } = await import('../dist-module/geotiff.js');
+    const pool = new Pool(2);
+    const read = (await open('rgb_lzw')).readRasters({ pool, interleave: true }).then(() => 'resolved', () => 'rejected');
+    await pool.destroy();
+    const outcome = await Promise.race([read, new Promise((ok) => setTimeout(() => ok('pending'), 2000))]);
+    expect(outcome).to.not.equal('pending');
+  });
+
+  it('posts no Rust module for codecs that do not use one (ZSTD)', async () => {
+    const { Pool } = await import('../dist-module/geotiff.js');
+    const pool = new Pool(1);
+    await (await open('u16_be_zstd_pred')).readRasters({ pool });
+    expect(Object.keys(pool.coreSent)).to.deep.equal([]);
+    await (await open('rgb_lzw')).readRasters({ pool });
+    expect(Object.keys(pool.coreSent)).to.deep.equal(['core']);
+    await pool.destroy();
+  });
+
+  it('lets independent range groups complete and fail independently', async () => {
+    const { BlockedSource } = await import('../dist-module/source/blockedsource.js');
+    const { BaseSource } = await import('../dist-module/source/basesource.js');
+    const gates = {};
+    class Gated extends BaseSource {
+      fetchSlice(slice) {
+        return new Promise((resolve, reject) => { gates[slice.offset] = { resolve: () => resolve({ offset: slice.offset, data: new ArrayBuffer(slice.length) }), reject }; });
+      }
+    }
+    const source = new BlockedSource(new Gated(), { blockSize: 4 });
+    const a = source.fetch([{ offset: 0, length: 4 }]);
+    const b = source.fetch([{ offset: 16, length: 4 }]).then(() => 'resolved', () => 'rejected');
+    await new Promise((ok) => setTimeout(ok, 0));
+    gates[16].reject(new Error('range 16 failed'));
+    gates[0].resolve();
+    expect((await a)[0].byteLength).to.equal(4);
+    expect(await b).to.equal('rejected');
+  });
+
+  it('serves a cached decoded tile without reading its bytes again', async () => {
+    const { GeoTIFF } = await import('../dist-module/geotiff.js');
+    const { BaseSource } = await import('../dist-module/source/basesource.js');
+    const b = readFileSync('test/core/rgb_lzw.tif');
+    const ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+    let blocked = null;
+    class Source extends BaseSource {
+      async fetchSlice({ offset, length }) {
+        if (blocked && offset < blocked[1] && offset + length > blocked[0]) throw new Error('tile bytes unavailable');
+        return { offset, data: ab.slice(offset, offset + length) };
+      }
+    }
+    const image = await (await GeoTIFF.fromSource(new Source(), { cache: true })).getImage(0);
+    const first = await image.readRasters({ interleave: true });
+    const offsets = await image.fileDirectory.loadValue('StripOffsets');
+    const counts = await image.fileDirectory.loadValue('StripByteCounts');
+    blocked = [Number(offsets[0]), Number(offsets[offsets.length - 1]) + Number(counts[counts.length - 1])];
+    expect(maxDiff(await image.readRasters({ interleave: true }), first)).to.equal(0);
+  });
+
+  it('rejects a JPEG frame narrower than its tile in a partial window', async () => {
+    // rgb_jpeg_rgb_tiled with TileWidth patched 16 -> 32; its frames stay 16 px wide.
+    const b = Buffer.from(readFileSync('test/core/rgb_jpeg_rgb_tiled.tif'));
+    const entry = Buffer.from([0x42, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00]);
+    const at = b.indexOf(entry);
+    expect(at).to.be.above(0);
+    b[at + 8] = 0x20;
+    const image = await (await fromArrayBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))).getImage(0);
+    let error;
+    try {
+      await image.readRGB({ window: [0, 4, 16, 5], interleave: true });
+    } catch (e) {
+      error = e;
+    }
+    expect(error?.message).to.match(/does not match the tile/);
+  });
+});
+
+describe('core: release audit regressions', () => {
+  it('reads deferred offset arrays of a big-endian file (upstream PR #536)', async () => {
+    const image = await open('be_deferred_tiles');
+    expect(Array.from(await image.readRasters({ window: [0, 0, 1, 1], interleave: true }))).to.deep.equal([255, 0, 0]);
+    const all = await image.readRasters({ interleave: true });
+    expect(all.length).to.equal(512 * 512 * 3);
+    expect(all.every((v, i) => v === (i % 3 === 0 ? 255 : 0))).to.equal(true);
+  });
+
+  it('keeps independent cancellation for readers sharing a cached request', async () => {
+    const { GeoTIFF } = await import('../dist-module/geotiff.js');
+    const { BaseSource } = await import('../dist-module/source/basesource.js');
+    const b = readFileSync('test/core/rgb_lzw.tif');
+    const ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+    class Slow extends BaseSource {
+      async fetchSlice({ offset, length }, signal) {
+        await new Promise((ok) => setTimeout(ok, 20));
+        if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        return { offset, data: ab.slice(offset, offset + length) };
+      }
+    }
+    const image = await (await GeoTIFF.fromSource(new Slow(), { cache: true })).getImage(0);
+    const controller = new AbortController();
+    const a = image.readRasters({ interleave: true, signal: controller.signal }).then(() => 'resolved', (e) => e.name);
+    const bRead = image.readRasters({ interleave: true }).then((r) => r.length, (e) => e.name);
+    controller.abort();
+    expect(await a).to.equal('AbortError');
+    expect(await bRead).to.equal(W * H * 3);
+  });
+
+  it('settles the job on a crashed worker and decodes later reads on the main thread', async () => {
+    const { Pool } = await import('../dist-module/geotiff.js');
+    const Worker = (await import('web-worker')).default;
+    const crash = 'self.onmessage = () => setTimeout(() => { throw new Error("decoder crashed"); });';
+    const pool = new Pool(1, () => new Worker(`data:application/javascript,${encodeURIComponent(crash)}`));
+    const image = await open('rgb_lzw');
+    const settle = (p) => Promise.race([p.then(() => 'resolved', () => 'rejected'), new Promise((ok) => setTimeout(() => ok('pending'), 2000))]);
+    expect(await settle(image.readRasters({ pool }))).to.equal('rejected');
+    expect(await settle(image.readRasters({ pool }))).to.equal('resolved');
+    await pool.destroy();
+  });
+
+  it('decodes CMYK JPEG through the JS fallback and checks its frame layout', async () => {
+    const plain = await (await open('cmyk_jpeg_tiled')).readRasters({ interleave: true });
+    expect(plain.length).to.equal(W * H * 4);
+    const b = Buffer.from(readFileSync('test/core/cmyk_jpeg_tiled.tif'));
+    const entry = Buffer.from([0x42, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00]);
+    const at = b.indexOf(entry);
+    expect(at).to.be.above(0);
+    b[at + 8] = 0x20; // TileWidth 16 -> 32; JPEG frames stay 16 px wide
+    const image = await (await fromArrayBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))).getImage(0);
+    let error;
+    try {
+      await image.readRasters({ window: [0, 4, 16, 5], interleave: true });
+    } catch (e) {
+      error = e;
+    }
+    expect(error?.message).to.match(/does not match the tile/);
   });
 });

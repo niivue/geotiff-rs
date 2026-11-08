@@ -3,7 +3,7 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
-pub use crate::Error;
+use crate::Error;
 
 /// Decodes to interleaved 8-bit samples: gray stays 1 component, YCbCr becomes
 /// RGB, RGB ('R','G','B' ids) is passed through. With `rgb_photometric` (TIFF

@@ -1,7 +1,8 @@
 import { inflate } from 'pako';
 // @ts-expect-error
 import Lerc from 'lerc';
-import { ZSTDDecoder } from 'zstddec';
+// The ZSTD decoder of zstd.js (zstddec/stream): one zstddec WASM build, not two.
+import { zstd } from './zstd.js';
 import BaseDecoder from './basedecoder.js';
 import { LercParameters, LercAddCompression } from '../globals.js';
 
@@ -9,7 +10,7 @@ import { LercParameters, LercAddCompression } from '../globals.js';
  * @typedef {import('./basedecoder.js').BaseDecoderParameters & { LercParameters?: any }} LercDecoderParameters
  */
 
-export const zstd = new ZSTDDecoder();
+export { zstd };
 
 export default class LercDecoder extends BaseDecoder {
   /**

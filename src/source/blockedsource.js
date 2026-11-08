@@ -179,7 +179,8 @@ export class BlockedSource extends BaseSource {
           // make an async IIFE for each block
           this.blockRequests.set(blockId, (async () => {
             try {
-              const response = (await Promise.all(groupRequests))[groupIndex];
+              // Only this block's group: a slow or failed range must not hold or fail the others.
+              const response = await groupRequests[groupIndex];
               const blockOffset = blockId * this.blockSize;
               const o = blockOffset - response.offset;
               const t = Math.min(o + this.blockSize, response.data.byteLength);

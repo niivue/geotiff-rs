@@ -1,8 +1,9 @@
 import BaseDecoder from './basedecoder.js';
-import { callDecoder, ErrorCode, getCore } from '../wasm/index.js';
+import { callDecoder, checkFrame, ErrorCode, getCore } from '../wasm/index.js';
 import { warn } from '../logging.js';
 
 const RGB_IDS = [0x52, 0x47, 0x42];
+let warnedFallback = false;
 
 /**
  * Relabels a 3-component frame's ids as 'R','G','B' in SOF and every SOS, so
@@ -98,15 +99,25 @@ export default class JpegWasmDecoder extends BaseDecoder {
     const { tileWidth, tileHeight } = this.parameters;
     const result = callDecoder(await getCore(), 'decode_jpeg', jpeg, tileWidth, tileHeight, this.rgb ? 1 : 0);
     if (typeof result !== 'number') {
+      checkFrame('JPEG', result, this.parameters);
       return result.data.buffer;
     }
     // Only colour models the core declines after checking the frame size
     // (CMYK, YCCK) may fall back: the JS decoder has no size limit.
     if (result !== ErrorCode.Unsupported) {
-      throw new Error(`Invalid JPEG tile, or frame larger than ${tileWidth}x${tileHeight}`);
+      throw new Error(`Invalid or unsupported JPEG tile (12-bit and lossless are unsupported), or frame larger than ${tileWidth}x${tileHeight}`);
     }
-    warn('JPEG tile not supported by the WASM core; using the JS decoder');
+    if (!warnedFallback) {
+      warnedFallback = true;
+      warn('JPEG colour model not supported by the WASM core (CMYK/YCCK); using the JS decoder');
+    }
     this.fallback ??= import('./jpeg.js').then((m) => new m.default(this.parameters));
-    return (await this.fallback).decodeBlock(buffer);
+    const fallback = /** @type {any} */ (await this.fallback);
+    // decodeBlock is synchronous: read the frame in the same tick, before another
+    // decode on this shared decoder can reset it. Same layout rule as the core's output.
+    const decoded = fallback.decodeBlock(buffer);
+    const frame = fallback.reader.frames[0];
+    checkFrame('JPEG', { width: frame.samplesPerLine, components: frame.componentsOrder.length }, this.parameters);
+    return decoded;
   }
 }

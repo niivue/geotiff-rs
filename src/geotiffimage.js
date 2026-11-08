@@ -9,6 +9,7 @@ import { photometricInterpretations, ExtraSamplesValues } from './globals.js';
 import { fromWhiteIsZero, fromBlackIsZero, fromPalette, fromCMYK, fromYCbCr, fromCIELab } from './rgb.js';
 import { getDecoder, getDecoderParameters } from './compression/index.js';
 import { resample, resampleInterleaved } from './resample.js';
+import { AbortError } from './utils.js';
 
 /** @import {DecoderWorker, TypedArray} from "./geotiff.js" */
 /** @import {ReadRasterResult} from "./geotiff.js" */
@@ -192,6 +193,29 @@ function normalizeArray(inBuffer, format, planarConfiguration, samplesPerPixel, 
 /**
  * GeoTIFF sub-file image.
  */
+/**
+ * Awaits a shared promise, rejecting early with an AbortError if this caller's
+ * own signal aborts (the shared work continues for other callers).
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<T>}
+ */
+function abortable(promise, signal) {
+  if (!signal) {
+    return promise;
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new AbortError('Request aborted'));
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 class GeoTIFFImage {
   /**
    * @constructor
@@ -435,12 +459,12 @@ class GeoTIFFImage {
       return { x, y, sample, data };
     }
 
-    const slice = (await this.source.fetch([{ offset, length: byteCount }], signal))[0];
-
     let request;
     if (tiles === null || !tiles[index]) {
     // resolve each request by potentially applying array normalization
       request = (async () => {
+        // Fetched only on a cache miss: a cached tile needs no source read.
+        const slice = (await this.source.fetch([{ offset, length: byteCount }], signal))[0];
         let data = await poolOrDecoder.decode(slice);
         const sampleFormat = /** @type {1|2|3} */ (this.getSampleFormat());
         const bitsPerSample = this.getBitsPerSample();
@@ -458,16 +482,30 @@ class GeoTIFFImage {
         return data;
       })();
 
-      // set the cache
+      // set the cache; a failed (e.g. aborted) request is evicted so a later read retries
       if (tiles !== null) {
         tiles[index] = request;
+        const pending = /** @type {Promise<unknown>} */ (request);
+        const slot = /** @type {number} */ (index);
+        pending.catch(() => {
+          if (tiles[slot] === pending) {
+            delete tiles[slot];
+          }
+        });
       }
     } else {
-      // get from the cache
-      request = tiles[index];
+      // A cached or in-flight request: this caller keeps its own cancellation.
+      try {
+        return { x, y, sample, data: await abortable(tiles[index], signal) };
+      } catch (error) {
+        // Aborted by the reader that started it (and evicted): retry with our own signal.
+        if (/** @type {Error} */ (error).name === 'AbortError' && !signal?.aborted) {
+          return this.getTileOrStrip(x, y, sample, poolOrDecoder, signal);
+        }
+        throw error;
+      }
     }
 
-    // cache the tile request
     return { x, y, sample, data: await request };
   }
 

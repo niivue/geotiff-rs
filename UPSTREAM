@@ -1,3 +1,4 @@
 tag v3.1.0
 commit 8594d1b4bde4072326916185c848e73a9e704850
 port 3.1.0 (unreleased)
+applied post-3.1.0: #536 (merged upstream 0652fae, deferred arrays in file byte order); #543 (open PR, predictor 2 big-endian)

@@ -36,12 +36,14 @@ export function getCoreModule(name = 'core') {
         : 'WASM core missing');
     }
     const text = atob(base64);
-    const bytes = new Uint8Array(text.length);
+    const gzipped = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) {
-      bytes[i] = text.charCodeAt(i);
+      gzipped[i] = text.charCodeAt(i);
     }
+    // The module is gzipped before base64 (scripts/build-wasm.sh).
+    const stream = new Blob([gzipped]).stream().pipeThrough(new DecompressionStream('gzip'));
     // Async compile: browsers refuse synchronous compiles of large modules on the main thread.
-    return WebAssembly.compile(bytes);
+    return new Response(stream).arrayBuffer().then((bytes) => WebAssembly.compile(bytes));
   });
   return /** @type {Promise<WebAssembly.Module>} */ (compiled[name]);
 }
@@ -67,6 +69,21 @@ export function getCore(name = 'core') {
 }
 
 export const ErrorCode = { Malformed: 1, Unsupported: 2 };
+
+/**
+ * Throws unless a decoded frame fills the tile's width with the TIFF's samples
+ * (one per plane when planar). A short last strip is fine: the raster copy
+ * checks lengths.
+ * @param {string} codec for the message
+ * @param {{ width: number, components: number }} frame
+ * @param {import('../compression/basedecoder.js').BaseDecoderParameters} parameters
+ */
+export function checkFrame(codec, frame, { tileWidth, bitsPerSample, planarConfiguration }) {
+  const samples = planarConfiguration === 2 || typeof bitsPerSample === 'number' ? 1 : bitsPerSample.length;
+  if (frame.width !== tileWidth || frame.components !== samples) {
+    throw new Error(`${codec} frame ${frame.width} px x ${frame.components} samples does not match the tile (${tileWidth} px x ${samples})`);
+  }
+}
 
 /**
  * Copies input into WASM memory, runs a decoder export and copies the result out,

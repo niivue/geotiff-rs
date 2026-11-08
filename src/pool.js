@@ -1,4 +1,4 @@
-import { getDecoder, JPEG2000, preferWorker } from './compression/index.js';
+import { getDecoder, preferWorker, wasmModuleFor } from './compression/index.js';
 import create from './worker/create.js';
 
 const defaultPoolSize = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 2) : 2;
@@ -17,9 +17,30 @@ class WorkerWrapper {
   constructor(worker) {
     /** @type {Worker} */
     this.worker = worker;
-    this.worker.addEventListener('message', (e) => this._onWorkerMessage(e));
+    /** @type {Map<number, any>} */
+    const jobs = new Map();
+    this.jobs = jobs;
+    this.terminated = false;
+    /** @type {{ failure: Error|null }} set when the worker dies; later jobs are refused */
+    const state = { failure: null };
+    this.state = state;
+    // The listeners close over the job map, not the wrapper: the finalization
+    // registry holds the worker, so a wrapper reachable from it never dies.
+    worker.addEventListener('message', (e) => {
+      const { jobId, error, ...result } = e.data;
+      const job = jobs.get(jobId);
+      jobs.delete(jobId);
+      if (error) {
+        job?.reject(new Error(error));
+      } else {
+        job?.resolve(result);
+      }
+    });
+    worker.addEventListener('error', (e) => {
+      state.failure = new Error(`Decoder worker failed: ${e.message ?? e}`);
+      failJobs(jobs, state.failure);
+    });
     this.jobIdCounter = 0;
-    this.jobs = new Map();
   }
 
   /**
@@ -38,19 +59,6 @@ class WorkerWrapper {
     return this.jobs.size;
   }
 
-  /** @param {MessageEvent} e */
-  _onWorkerMessage(e) {
-    const { jobId, error, ...result } = e.data;
-    const job = this.jobs.get(jobId);
-    this.jobs.delete(jobId);
-
-    if (error) {
-      job.reject(new Error(error));
-    } else {
-      job.resolve(result);
-    }
-  }
-
   /**
    * Submit a job to the worker
    * @param {Record<string, unknown>} message the message to send to the worker. A "jobId" property will be added to this object.
@@ -59,6 +67,9 @@ class WorkerWrapper {
    * received from the worker.
    */
   submitJob(message, transferables) {
+    if (this.terminated || this.state.failure) {
+      return Promise.reject(this.state.failure ?? new Error('Decoder pool destroyed'));
+    }
     const jobId = this.newJobId();
     let resolve;
     let reject;
@@ -78,8 +89,20 @@ class WorkerWrapper {
   }
 
   terminate() {
+    this.terminated = true;
     this.worker.terminate();
+    failJobs(this.jobs, new Error('Decoder pool destroyed'));
   }
+}
+
+/**
+ * Rejects and clears every pending job (worker terminated or failed).
+ * @param {Map<number, any>} jobs
+ * @param {Error} error
+ */
+function failJobs(jobs, error) {
+  jobs.forEach((job) => job.reject(error));
+  jobs.clear();
 }
 
 const finalizationRegistry = new FinalizationRegistry((worker) => {
@@ -152,14 +175,20 @@ class Pool {
         if (preferWorker(compression) && this.workerWrappers) {
           // select the worker with the lowest jobCount
           const workerWrappers = await this.workerWrappers;
-          if (this.postsCore) {
-            const name = JPEG2000.includes(compression) ? 'j2k' : 'core';
+          const name = this.postsCore ? wasmModuleFor(compression) : undefined;
+          if (name) {
             this.coreSent[name] ??= import('./wasm/index.js').then((m) => m.getCoreModule(name)).then((wasmModule) => {
               workerWrappers.forEach((w) => w.worker.postMessage({ name, wasmModule }));
             });
             await this.coreSent[name];
           }
-          const workerWrapper = workerWrappers.reduce((a, b) => {
+          // Destroyed meanwhile, or every worker has crashed: decode here instead.
+          const live = workerWrappers.filter((w) => !w.state.failure);
+          if (!this.workerWrappers || !live.length) {
+            return (await getDecoder(compression, decoderParameters)).decode(buffer);
+          }
+          // select the live worker with the lowest jobCount
+          const workerWrapper = live.reduce((a, b) => {
             return a.getJobCount() < b.getJobCount() ? a : b;
           });
           const { decoded } = await workerWrapper.submitJob({ compression, decoderParameters, buffer }, [buffer]);
@@ -173,11 +202,14 @@ class Pool {
   }
 
   async destroy() {
-    if (this.workerWrappers) {
-      (await this.workerWrappers).forEach((worker) => {
+    // Cleared first, so reads in flight decode on the main thread from here on.
+    const { workerWrappers } = this;
+    this.workerWrappers = null;
+    if (workerWrappers) {
+      (await workerWrappers).forEach((worker) => {
+        finalizationRegistry.unregister(worker);
         worker.terminate();
       });
-      this.workerWrappers = null;
     }
   }
 }

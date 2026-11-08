@@ -10,7 +10,7 @@ A drop-in for `geotiff` in NiiVue's `nv-ext-tile` only, not a general drop-in. S
 
 ## Differences from upstream
 
-- JPEG (tag 7) decodes in Rust/WASM via [zune-jpeg](https://github.com/etemesi254/zune-image). The WASM is inlined as base64 in a lazily imported module, so there is no `import.meta.url` or asset lookup. One build serves Vite, standalone pages, Bun/Node and workers.
+- JPEG (tag 7) decodes in Rust/WASM via [zune-jpeg](https://github.com/etemesi254/zune-image). The WASM is gzipped then inlined as base64 in a lazily imported module (inflated with `DecompressionStream`), so there is no `import.meta.url` or asset lookup. One build serves Vite, standalone pages, Bun/Node and workers.
 - Aperio SVS stores RGB JPEG tiles with component ids 0,1,2 and no JFIF/Adobe marker. Decoders treat these as YCbCr. The ids are relabelled to `'R','G','B'` before decoding.
 - YCbCr JPEG decodes to RGB. `readRGB` skips its own YCbCr conversion for compression 7.
 - Deviation: `readRasters` on YCbCr JPEG also returns RGB (as libtiff RGB mode does), not raw YCbCr.
@@ -89,7 +89,7 @@ Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's
 
 Accuracy against libjpeg-turbo (via GDAL): ≤1 LSB on RGB and SVS tiles. On 2×2-subsampled YCbCr ≤4 LSB (zune-jpeg's chroma upsampler rounds differently), where upstream's nearest-neighbour chroma reaches 11–59 LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size (`npm run check:size`, gzip): `core.wasm` 73 KB, `j2k.wasm` 78 KB (fetched only for JPEG 2000 tiles); mono's standalone `/tiff` build 224 KB across all chunks vs 118 KB with upstream (the extra is the lazily loaded, base64-inlined WASM); Pool worker 93 KB (upstream 91 KB); npm tarball 287 KB (upstream 974 KB).
+Size (`npm run check:size`, gzip): inlined `core` 74 KB (raw `.wasm` 73 KB), `j2k` 79 KB (fetched only for JPEG 2000 tiles). A page opening a JPEG slide fetches about 105 KB vs 33 KB with upstream; all standalone `/tiff` chunks 244 KB vs 118 KB; Pool worker 64 KB (upstream 91 KB); npm tarball 312 KB (upstream 974 KB).
 
 ## Setup
 
@@ -100,7 +100,7 @@ Size (`npm run check:size`, gzip): `core.wasm` 73 KB, `j2k.wasm` 78 KB (fetched 
 - Playwright browsers: `npx playwright install chromium firefox webkit`
 - Pinned upstream for comparisons: clone geotiff.js at `v3.1.0` into `.upstream`, then `npm ci && npm run build` there.
 
-Core fixtures (`test/core`, 432 KB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image) with libjpeg-turbo references. Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, uv).
+Core fixtures (`test/core`, ~65 files incl. JPEG references, ~0.5 MB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; big-endian predictor and deferred-array files; CMYK JPEG (JS fallback); JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image) with libjpeg-turbo references; lossless JPEG 2000 codestreams and a 33005 TIFF. Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, OpenJPEG `opj_compress`, uv).
 
 Large fixtures for `test:full` and benchmarks (gitignored, ~380 MB):
 
@@ -117,12 +117,12 @@ scripts/make-refs.sh                # libjpeg-turbo references -> fixtures/ref
 
 | Command | Does |
 |---|---|
-| `npm run build` | Rust → wasm-opt → inlined base64 module (`scripts/build-wasm.sh`), then tsc and worker rollup |
+| `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
 | `npm test` | build, `cargo test --all-features` (both WASM modules), core Mocha suite on checked-in fixtures only (9 Rust + 125 Mocha) |
 | `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (249) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
-| `npm run test:browser` | `readRGB` in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
+| `npm run test:browser` | `readRasters` (JPEG, JPEG 2000, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
 | `npm run test:jpeg` | JPEG corpus vs libjpeg-turbo references and upstream |
 | `npm run bench:jpeg` | per-tile JPEG decode, Node/Bun and browsers |
 | `npm run bench:read` | whole-image `readRasters`, port vs upstream |

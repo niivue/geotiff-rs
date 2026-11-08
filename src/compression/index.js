@@ -5,6 +5,7 @@
  * @property {function():Promise<typeof BaseDecoder>} importFn
  * @property {function(import("../imagefiledirectory.js").ImageFileDirectory):Promise<BaseDecoderParameters>} decoderParameterFn
  * @property {boolean} preferWorker
+ * @property {'core'|'j2k'} [wasmModule] WASM module a built-in decoder needs
  */
 
 /** @type {Map<number | undefined, RegistryEntry>} */
@@ -12,6 +13,16 @@ const registry = new Map();
 
 /** TIFF compressions decoded by the separate JPEG 2000 WASM module. */
 export const JPEG2000 = [33003, 33005, 34712];
+
+/**
+ * WASM module a built-in decoder needs in a Pool worker, or undefined (JS
+ * codecs, custom decoders registered with addDecoder).
+ * @param {number|undefined} compression
+ * @returns {'core'|'j2k'|undefined}
+ */
+export function wasmModuleFor(compression) {
+  return registry.get(compression)?.wasmModule;
+}
 
 /**
  * Default decoder parameter retrieval function
@@ -104,6 +115,7 @@ const defaultDecoderDefinitions = [
   {
     cases: 5,
     importFn: () => import('./wasmcodec.js').then((m) => m.LzwDecoder),
+    wasmModule: 'core',
   },
   // Old-style JPEG
   {
@@ -116,6 +128,7 @@ const defaultDecoderDefinitions = [
   {
     cases: 7,
     importFn: () => import('./jpegwasm.js').then((m) => m.default),
+    wasmModule: 'core',
     /**
      * @param {import("../imagefiledirectory.js").ImageFileDirectory} fileDirectory
      */
@@ -131,16 +144,19 @@ const defaultDecoderDefinitions = [
   {
     cases: JPEG2000,
     importFn: () => import('./jp2kwasm.js').then((m) => m.default),
+    wasmModule: 'j2k',
   },
   // Deflate / Adobe Deflate
   {
     cases: [8, 32946],
     importFn: () => import('./wasmcodec.js').then((m) => m.DeflateDecoder),
+    wasmModule: 'core',
   },
   // PackBits
   {
     cases: 32773,
     importFn: () => import('./wasmcodec.js').then((m) => m.PackbitsDecoder),
+    wasmModule: 'core',
   },
   // LERC
   {
@@ -190,6 +206,10 @@ const defaultDecoderDefinitions = [
 
 // Add default decoders to registry (end-user may override with other implementations)
 for (const decoderDefinition of defaultDecoderDefinitions) {
-  const { cases, importFn, decoderParameterFn, preferWorker: preferWorker_ } = decoderDefinition;
+  const { cases, importFn, decoderParameterFn, preferWorker: preferWorker_, wasmModule } = decoderDefinition;
   addDecoder(cases, importFn, decoderParameterFn, preferWorker_);
+  // Built-ins only: addDecoder keeps upstream's signature, so overrides carry none.
+  for (const c of Array.isArray(cases) ? cases : [cases]) {
+    /** @type {RegistryEntry} */ (registry.get(c)).wasmModule = /** @type {'core'|'j2k'|undefined} */ (wasmModule);
+  }
 }

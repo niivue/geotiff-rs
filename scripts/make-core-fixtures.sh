@@ -51,6 +51,11 @@ tiffcp -B -c zip:3 "$OUT/f32.tif" "$OUT/f32_be_zip_pred.tif"
 tiffcp -B -c zstd:2 "$OUT/u16.tif" "$OUT/u16_be_zstd_pred.tif"
 tiffcp -B -c zstd:3 "$OUT/f32.tif" "$OUT/f32_be_zstd_pred.tif"
 
+# Big-endian 512x512 in 16x16 tiles: 1024-entry offset arrays load deferred
+# (upstream PR #536: deferred arrays read in file byte order).
+magick -size 512x512 xc:red -depth 8 "$TMP/red.tif"
+tiffcp -B -t -w 16 -l 16 -c zip "$TMP/red.tif" "$OUT/be_deferred_tiles.tif"
+
 # JPEG: YCbCr (subsampled) and RGB, strips and 16x16 tiles (shared JPEGTables).
 tiffcp -r 16 -c jpeg:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_ycbcr.tif"
 tiffcp -r 16 -c jpeg:r:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_rgb.tif"
@@ -59,6 +64,9 @@ tiffcp -t -w 16 -l 16 -c jpeg:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_ycbcr_tiled.tif"
 tiffcp -r 16 -c jpeg:90 "$OUT/gray.tif" "$OUT/gray_jpeg.tif"
 # RGB + unassociated alpha as 4-component JPEG (decoded raw, no colour transform).
 tiffcp -r 16 -c jpeg:r:90 "$OUT/rgba.tif" "$OUT/rgba_jpeg.tif"
+# CMYK JPEG tiles: the core declines CMYK, so upstream's JS decoder runs.
+magick "$OUT/rgb.tif" -colorspace CMYK -compress JPEG "$TMP/cmyk.tif"
+tiffcp -t -w 16 -l 16 -c jpeg "$TMP/cmyk.tif" "$OUT/cmyk_jpeg_tiled.tif"
 # One 64x64 tile larger than the image: the JPEG frame is padded past it.
 tiffcp -t -w 64 -l 64 -c jpeg:r:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_bigtile.tif"
 for f in "$OUT"/*jpeg*.tif; do
@@ -69,6 +77,26 @@ done
 # spec wraps them in TIFFs with compression 33005 / 34712.
 magick "$OUT/rgb.tif" "$TMP/rgb.ppm" && opj_compress -i "$TMP/rgb.ppm" -o "$OUT/rgb.j2k" >/dev/null
 magick "$OUT/gray.tif" "$TMP/gray.pgm" && opj_compress -i "$TMP/gray.pgm" -o "$OUT/gray.j2k" >/dev/null
+
+# rgb.j2k as an Aperio-style JPEG 2000 TIFF (compression 33005, one strip), for
+# the browser test: a minimal little-endian IFD; values longer than 4 bytes after it.
+node -e "
+const fs = require('fs');
+const data = fs.readFileSync('$OUT/rgb.j2k');
+const e = [[256,3,[47]],[257,3,[59]],[258,3,[8,8,8]],[259,3,[33005]],[262,3,[2]],[273,4,[0]],[277,3,[3]],[278,3,[59]],[279,4,[data.length]],[284,3,[1]]];
+const ifd = 2 + 12 * e.length + 4, extra = 6, start = 8 + ifd + extra;
+const b = Buffer.alloc(start + data.length);
+b.write('II', 0); b.writeUInt16LE(42, 2); b.writeUInt32LE(8, 4); b.writeUInt16LE(e.length, 8);
+let x = 8 + ifd;
+e.forEach(([tag, type, v], i) => {
+  const o = 10 + 12 * i; b.writeUInt16LE(tag, o); b.writeUInt16LE(type, o + 2); b.writeUInt32LE(v.length, o + 4);
+  if (tag === 273) v = [start];
+  if (v.length > 2) { b.writeUInt32LE(x, o + 8); v.forEach((n, k) => b.writeUInt16LE(n, x + 2 * k)); x += 2 * v.length; }
+  else v.forEach((n, k) => (type === 3 ? b.writeUInt16LE(n, o + 8 + 2 * k) : b.writeUInt32LE(n, o + 8)));
+});
+data.copy(b, start);
+fs.writeFileSync('$OUT/rgb_j2k.tif', b);
+"
 
 # Lossless LERC.
 uv run --quiet --with rasterio python - "$OUT" <<'PY'

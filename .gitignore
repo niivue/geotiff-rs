@@ -2,6 +2,7 @@
 node_modules
 dist-module
 src/wasm/core.wasm.js
+src/wasm/j2k.wasm.js
 *.tgz
 
 # Rust (Cargo.lock stays tracked for reproducible WASM builds)
@@ -25,4 +26,3 @@ fixtures/ref
 audit_*.md
 plan*.md
 /scratch/
-src/wasm/j2k.wasm.js

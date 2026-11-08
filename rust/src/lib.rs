@@ -33,8 +33,12 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
     if len == 0 {
         return std::ptr::NonNull::dangling().as_ptr();
     }
-    // SAFETY: non-zero size, align 1.
-    unsafe { sys_alloc(Layout::from_size_align_unchecked(len, 1)) }
+    // A size beyond isize::MAX has no valid Layout: report it as out of memory (null).
+    match Layout::from_size_align(len, 1) {
+        // SAFETY: non-zero size.
+        Ok(layout) => unsafe { sys_alloc(layout) },
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 #[no_mangle]

@@ -1,8 +1,8 @@
-// Browser check: readRasters windows of JPEG (SVS), Deflate, LZW and PackBits
-// files with predictors 2 and 3, main thread and Pool workers, in Chromium,
+// Browser check: readRasters windows of JPEG (SVS), JPEG 2000, Deflate, LZW and
+// PackBits files with predictors 2 and 3, main thread and Pool workers, in Chromium,
 // Firefox and WebKit, must equal the Node result byte for byte.
 import { execFileSync } from 'child_process';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import finalhandler from 'finalhandler';
 import http from 'http';
 import serveStatic from 'serve-static';
@@ -14,8 +14,10 @@ const root = resolve(import.meta.dirname, '../..');
 const svs = 'fixtures/CMU-1-Small-Region.svs';
 execFileSync('bun', ['build', 'test/browser/page.js', '--outfile', 'target/browser/page.js', '--target', 'browser'], { cwd: root, stdio: 'inherit' });
 
+// The SVS is downloaded (README); without it the check runs on checked-in files only.
 const CASES = [
-  [svs, [240, 240, 480, 480]],
+  ...(existsSync(join(root, svs)) ? [[svs, [240, 240, 480, 480]]] : []),
+  ['test/core/rgb_j2k.tif', [0, 0, 47, 59]],
   ['test/core/rgb_zip_pred_tiled.tif', [5, 7, 41, 53]],
   ['test/core/gray_lzw_pred.tif', [0, 0, 47, 59]],
   ['test/core/bw_packbits.tif', [3, 3, 40, 50]],
