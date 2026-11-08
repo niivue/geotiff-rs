@@ -28,12 +28,13 @@
   "scripts": {
     "build": "scripts/build-wasm.sh && rm -rf dist-module && tsc && rollup -c rollup.worker.config.js",
     "pretest": "npm run build",
-    "test": "cargo test --quiet && mocha test/core.spec.js test/jpegwasm.spec.js test/globals.spec.js test/imagefiledirectory.spec.js test/pool.spec.js",
+    "test": "cargo test --quiet && mocha test/core.spec.js test/jpegwasm.spec.js test/globals.spec.js test/imagefiledirectory.spec.js test/pool.spec.js test/predictor-byte-order.spec.js",
     "test:package": "npm run build && scripts/consumer-test.sh && scripts/standalone-test.sh",
     "test:jpeg": "node bench/jpeg-corpus.mjs",
     "bench:jpeg": "node bench/jpeg-bench.mjs && node bench/browser/run.mjs",
     "test:browser": "npm run build && node test/browser/run.mjs",
-    "test:full": "npm run build && mocha --full-trace test/*.spec.js"
+    "test:full": "npm run build && mocha --full-trace test/*.spec.js",
+    "bench:read": "node bench/read-bench.mjs && bun bench/read-bench.mjs"
   },
   "browser": {
     "fs": false,

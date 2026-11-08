@@ -31,6 +31,9 @@ for (const base of ['u16', 'i16', 'u32', 'f32', 'f64']) {
   LOSSLESS[base] = ['zip_pred', 'zip_pred_tiled'];
 }
 const TYPES = { u16: Uint16Array, i16: Int16Array, u32: Uint32Array, f32: Float32Array, f64: Float64Array };
+// Big-endian files with predictors 2 and 3, through the Rust (zip) and JS (zstd) paths.
+LOSSLESS.u16.push('be_zip_pred', 'be_zstd_pred');
+LOSSLESS.f32.push('be_zip_pred', 'be_zstd_pred');
 
 describe('core fixtures: lossless codecs match uncompressed', () => {
   for (const [base, codecs] of Object.entries(LOSSLESS)) {
@@ -85,5 +88,127 @@ describe('core fixtures: readRGB', () => {
       expect(Math.min(...alpha)).to.equal(0);
       expect(Math.max(...alpha)).to.equal(255);
     }
+  });
+});
+
+describe('core fixtures: lossless codecs reject bombs and garbage', () => {
+  const params = { tileWidth: 4, tileHeight: 4, predictor: 1, bitsPerSample: [8], planarConfiguration: 1 };
+  const decode = async (compression, bytes, extra = {}) => {
+    const { getDecoder } = await import('../dist-module/compression/index.js');
+    return (await getDecoder(compression, { ...params, ...extra })).decode(bytes.slice().buffer);
+  };
+
+  it('caps a deflate bomb at the tile size', async () => {
+    const { deflateSync } = await import('zlib');
+    const bomb = new Uint8Array(deflateSync(new Uint8Array(10_000_000)));
+    expect((await decode(8, bomb)).byteLength).to.equal(16);
+  });
+
+  it('caps PackBits runs at the tile size', async () => {
+    expect((await decode(32773, new Uint8Array([0x81, 7, 0x81, 7, 0x81, 7]))).byteLength).to.equal(16);
+  });
+
+  it('throws on garbage and keeps decoding afterwards', async () => {
+    for (const compression of [5, 8]) {
+      let error;
+      try {
+        await decode(compression, new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]));
+      } catch (e) {
+        error = e;
+      }
+      expect(error, `compression ${compression}`).to.be.an('error');
+    }
+    const lzw = readFileSync('test/core/gray_lzw.tif');
+    expect(await raster('gray_lzw')).to.have.lengthOf(W * H);
+    expect(lzw.length).to.be.above(0);
+  });
+
+  it('keeps upstream errors for unsupported predictor layouts', async () => {
+    let error;
+    try {
+      await decode(8, new Uint8Array([0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]), { predictor: 2, bitsPerSample: [8, 16] });
+    } catch (e) {
+      error = e;
+    }
+    expect(error?.message).to.match(/same size/);
+  });
+});
+
+// Minimal little-endian TIFF, one uncompressed strip or tile, for layouts the
+// fixture tools cannot write. Values longer than 4 bytes go after the IFD.
+function makeTiff({ width, height, bits, formats, data, tile, byteCount }) {
+  const spp = bits.length;
+  const entries = [
+    [256, 3, [width]], [257, 3, [height]], [258, 3, bits], [259, 3, [1]], [262, 3, [spp >= 3 ? 2 : 1]],
+    [277, 3, [spp]], [284, 3, [1]], [339, 3, formats],
+    ...(tile ? [[322, 3, [tile]], [323, 3, [tile]], [324, 4, [0]], [325, 4, [byteCount ?? data.length]]]
+      : [[273, 4, [0]], [278, 3, [height]], [279, 4, [byteCount ?? data.length]]]),
+  ].sort((a, b) => a[0] - b[0]);
+  const ifdSize = 2 + (12 * entries.length) + 4;
+  const extra = entries.filter(([, type, v]) => v.length * (type === 3 ? 2 : 4) > 4);
+  const extraSize = extra.reduce((n, [, type, v]) => n + (v.length * (type === 3 ? 2 : 4)), 0);
+  const dataStart = 8 + ifdSize + extraSize;
+  const buf = new ArrayBuffer(dataStart + data.length);
+  const dv = new DataView(buf);
+  dv.setUint16(0, 0x4949, true);
+  dv.setUint16(2, 42, true);
+  dv.setUint32(4, 8, true);
+  dv.setUint16(8, entries.length, true);
+  let extraAt = 8 + ifdSize;
+  entries.forEach(([tag, type, v], i) => {
+    const values = tag === 273 || tag === 324 ? [dataStart] : v;
+    const o = 10 + (i * 12);
+    const size = type === 3 ? 2 : 4;
+    dv.setUint16(o, tag, true);
+    dv.setUint16(o + 2, type, true);
+    dv.setUint32(o + 4, values.length, true);
+    let at = o + 8;
+    if (values.length * size > 4) {
+      dv.setUint32(at, extraAt, true);
+      at = extraAt;
+      extraAt += values.length * size;
+    }
+    values.forEach((x, k) => (size === 2 ? dv.setUint16(at + (k * 2), x, true) : dv.setUint32(at + (k * 4), x, true)));
+  });
+  new Uint8Array(buf, dataStart).set(data);
+  return fromArrayBuffer(buf);
+}
+
+describe('core: fast copy keeps upstream semantics', () => {
+  it('rejects a decoded tile shorter than the window, as upstream', async () => {
+    // 16x16 RGB tile whose TileByteCounts is 3: one pixel of data.
+    const image = await (await makeTiff({ width: 16, height: 16, bits: [8, 8, 8], formats: [1, 1, 1], data: [255, 100, 50], tile: 16 })).getImage(0);
+    let error;
+    try {
+      await image.readRGB({ interleave: true });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.be.an('error');
+  });
+
+  it('converts a stored integer into a float output, not its bits', async () => {
+    // Two 32-bit samples: uint 42 and float 1.5. Interleaved output is Float32.
+    const data = new Uint8Array(8);
+    new DataView(data.buffer).setUint32(0, 42, true);
+    new DataView(data.buffer).setFloat32(4, 1.5, true);
+    const image = await (await makeTiff({ width: 1, height: 1, bits: [32, 32], formats: [1, 3], data })).getImage(0);
+    expect(Array.from(await image.readRasters({ samples: [0], interleave: true }))).to.deep.equal([42]);
+    expect(Array.from(await image.readRasters({ interleave: true }))).to.deep.equal([42, 1.5]);
+  });
+
+  it('rejects a deflate stream whose Adler-32 does not match', async () => {
+    const { deflateSync } = await import('zlib');
+    const { getDecoder } = await import('../dist-module/compression/index.js');
+    const stream = new Uint8Array(deflateSync(new Uint8Array(16).fill(7), { level: 0 }));
+    stream[7] = 99;
+    const decoder = await getDecoder(8, { tileWidth: 4, tileHeight: 4, predictor: 1, bitsPerSample: [8], planarConfiguration: 1 });
+    let error;
+    try {
+      await decoder.decode(stream.buffer);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.be.an('error');
   });
 });

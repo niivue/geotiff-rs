@@ -4,6 +4,7 @@
 
 use std::alloc::{alloc as sys_alloc, dealloc as sys_dealloc, Layout};
 
+pub mod codecs;
 pub mod jpeg;
 
 /// [out_ptr, out_len, width, height, components] of the last successful decode.
@@ -40,6 +41,32 @@ fn publish(out: Vec<u8>, width: usize, height: usize, components: usize) -> i32 
     // SAFETY: single-threaded.
     unsafe { RESULT = [ptr as u32, len as u32, width as u32, height as u32, components as u32] };
     0
+}
+
+/// Decodes an LZW, Deflate or PackBits tile/strip into at most `max_len` bytes,
+/// then undoes `predictor` (1 = none) over rows of `width * stride` samples of
+/// `bytes_per_sample` bytes in the file's byte order. Returns 0 on success, else a codecs::Error code.
+#[no_mangle]
+pub extern "C" fn decode_tile(
+    ptr: *const u8,
+    len: usize,
+    compression: u32,
+    max_len: usize,
+    predictor: u32,
+    width: usize,
+    bytes_per_sample: usize,
+    stride: usize,
+    little_endian: u32,
+) -> i32 {
+    // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
+    let input = unsafe { std::slice::from_raw_parts(ptr, len) };
+    match codecs::decode(compression, input, max_len) {
+        Ok(mut out) => {
+            codecs::apply_predictor(&mut out, predictor, width, bytes_per_sample, stride, little_endian != 0);
+            publish(out, 0, 0, 0)
+        }
+        Err(e) => e as i32,
+    }
 }
 
 /// Decodes a complete JPEG stream (JS has already spliced JPEGTables and

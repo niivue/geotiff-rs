@@ -1,13 +1,17 @@
-// Bundled by run.mjs. Reads one SVS tile window with and without a Pool.
+// Bundled by run.mjs. Reads a window of each file with and without a Pool.
 import { fromArrayBuffer, Pool } from '../../dist-module/geotiff.js';
 
-window.readTile = async (url) => {
-  const tiff = await fromArrayBuffer(await (await fetch(url)).arrayBuffer());
-  const image = await tiff.getImage(0);
-  const window_ = [240, 240, 480, 480];
-  const plain = await image.readRGB({ window: window_, interleave: true, enableAlpha: true });
+window.readFiles = async (cases) => {
   const pool = new Pool(2);
-  const pooled = await image.readRGB({ window: window_, interleave: true, enableAlpha: true, pool });
+  const out = {};
+  for (const [url, window_] of cases) {
+    const image = await (await fromArrayBuffer(await (await fetch(url)).arrayBuffer())).getImage(0);
+    const options = { window: window_, interleave: true };
+    out[url] = {
+      plain: Array.from(await image.readRasters(options)),
+      pooled: Array.from(await image.readRasters({ ...options, pool })),
+    };
+  }
   pool.destroy();
-  return { plain: Array.from(plain), pooled: Array.from(pooled) };
+  return out;
 };

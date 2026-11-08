@@ -527,6 +527,27 @@ class GeoTIFFImage {
     const promises = [];
     const { littleEndian } = this;
 
+    // Fast path, decided once per read: chunky pixels whose samples all share
+    // one byte-aligned stored type, read into an output array of exactly that
+    // type (not merely the same width), in little-endian (or single-byte)
+    // order, copy through typed-array views: whole rows with one set() when
+    // every sample is read in order, else a strided copy. Anything else, and
+    // any decoded block too short for the window, takes the per-sample
+    // DataView loop below (which throws on short blocks, as upstream).
+    const bitsPerSample = this.fileDirectory.getValue('BitsPerSample') || [8];
+    const sampleBits = bitsPerSample[0];
+    const SourceArray = /** @type {any} */ (
+      interleave ? valueArrays : /** @type {TypedArray[]} */ (valueArrays)[0]).constructor;
+    const fastCopy = this.planarConfiguration === 1
+      && Array.from(bitsPerSample).every((b) => b === sampleBits)
+      && samples.every((s) => this.getSampleFormat(s) === this.getSampleFormat(samples[0]))
+      && SourceArray.BYTES_PER_ELEMENT * 8 === sampleBits
+      && this.getArrayForSample(samples[0], 0).constructor === SourceArray
+      && (littleEndian || sampleBits === 8);
+    const samplesPerPixel = bitsPerSample.length;
+    const wholePixels = fastCopy && interleave && samples.length === samplesPerPixel
+      && samples.every((s, i) => s === i);
+
     for (let yTile = minYTile; yTile < maxYTile; ++yTile) {
       for (let xTile = minXTile; xTile < maxXTile; ++xTile) {
         let getPromise;
@@ -555,6 +576,32 @@ class GeoTIFFImage {
 
             const ymax = Math.min(blockHeight, blockHeight - (lastLine - imageWindow[3]), imageHeight - firstLine);
             const xmax = Math.min(tileWidth, tileWidth - (lastCol - imageWindow[2]), imageWidth - firstCol);
+
+            const src = fastCopy
+              ? new SourceArray(buffer, 0, Math.floor(buffer.byteLength / SourceArray.BYTES_PER_ELEMENT))
+              : null;
+            if (src && src.length >= (((ymax - 1) * tileWidth) + xmax) * samplesPerPixel) {
+              if (wholePixels && si > 0) {
+                return; // sample 0 copied whole pixels
+              }
+              const n = samples.length;
+              const x0 = Math.max(0, imageWindow[0] - firstCol);
+              const dst = interleave ? /** @type {TypedArray} */ (valueArrays) : /** @type {TypedArray[]} */ (valueArrays)[si];
+              const dstStep = interleave ? n : 1;
+              for (let y = Math.max(0, imageWindow[1] - firstLine); y < ymax; ++y) {
+                const srcRow = ((y * tileWidth) + x0) * samplesPerPixel;
+                const dstRow = (((y + firstLine - imageWindow[1]) * windowWidth) + x0 + firstCol - imageWindow[0]) * dstStep;
+                if (wholePixels) {
+                  dst.set(src.subarray(srcRow, srcRow + ((xmax - x0) * n)), dstRow);
+                } else {
+                  for (let x = x0, i = srcRow + samples[si], j = dstRow + (interleave ? si : 0); x < xmax;
+                    ++x, i += samplesPerPixel, j += dstStep) {
+                    dst[j] = src[i];
+                  }
+                }
+              }
+              return;
+            }
 
             for (let y = Math.max(0, imageWindow[1] - firstLine); y < ymax; ++y) {
               for (let x = Math.max(0, imageWindow[0] - firstCol); x < xmax; ++x) {
@@ -716,6 +763,7 @@ class GeoTIFFImage {
 
     const compression = this.fileDirectory.getValue('Compression') || 1;
     const decoderParameters = await getDecoderParameters(compression, this.fileDirectory);
+    decoderParameters.littleEndian = this.littleEndian;
     const poolOrDecoder = pool
       ? pool.bindParameters(compression, decoderParameters)
       : await getDecoder(compression, decoderParameters);

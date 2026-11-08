@@ -12,6 +12,8 @@ crate-type = ["cdylib"]
 [dependencies]
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
 zune-core = "0.5"
+weezl = { version = "=0.2.1", default-features = false, features = ["alloc"] }
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 
 [profile.release]
 opt-level = 3

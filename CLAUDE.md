@@ -9,8 +9,8 @@ Build `@niivue/geotiff`: geotiff.js v3.1.0 with a Rust/WASM decode core, as a dr
 `plan-rust.md` is the source of truth: milestones in §6, owner decisions in §8, execution record in §9. Update §9 with commands and results as you go. `audit_temp.md` is an external review.
 
 - M0–M2 done: JPEG in Rust (2.2–3.3× end-to-end readRGB, 5–9× per-tile decode). Four audit rounds closed (`audit_response.md`). `test:package` covers the packed consumer (tests + typecheck), the standalone checker and standalone decode in three browsers from a nested path.
-- After JPEG, most `readRGB` time is upstream's JS window assembly (`_readRaster` in `geotiffimage.js`): measure it in M3.
-- Next: M3 simple codecs (Raw/LZW/PackBits/Deflate, predictors). Measure first, and keep JS where Rust doesn't win.
+- M3 done: typed-array fast path in `_readRaster` (was 69% of SVS readRGB); LZW (weezl), Deflate (miniz_oxide), PackBits in Rust with predictor fused, output capped at tile size (`rust/src/codecs.rs`, `src/compression/wasmcodec.js`). readRasters 4–14× vs upstream (README table, `npm run bench:read`). Rejected: zlib-rs (−1 ms, +13.5 KB gz), DecompressionStream (slower per block, uncapped; faster only with all blocks in flight — recheck in browsers at M6), ruzstd (zstddec is already WASM).
+- Next: M4 (remaining required codecs/conversions per NiiVue inventory), M5 pool (post compiled Module), M6 bench/size incl. browsers, M7 packed drop-in.
 - Then M4 remaining codecs, M5 pool (post the compiled Module to workers), M6 bench/size, M7 packed drop-in in an isolated mono worktree, M8 release prep.
 - M9 publish needs explicit owner approval of a specific artifact and version.
 
@@ -45,6 +45,11 @@ Build `@niivue/geotiff`: geotiff.js v3.1.0 with a Rust/WASM decode core, as a dr
 - Checks: `npm test` (core, checked-in `test/core` only), `npm run test:full` (upstream suite + SVS; large gitignored fixtures), `test:package`, `test:browser`, `test:jpeg`, `bench:jpeg`. Add codec regressions to `test/core` via `scripts/make-core-fixtures.sh` (source `test/core-source.png` with alpha, resized to prime 47×59), not to `test/data`.
 
 ## Deliberate upstream divergences (candidates for upstream PRs)
+
+- `src/geotiffimage.js` `_readRaster`: typed-array fast path (guarded; other layouts keep upstream's loop).
+- `src/compression/index.js` default decoder params: strip `tileHeight` = min(RowsPerStrip, ImageLength); LZW/Deflate/PackBits registered to `wasmcodec.js` (upstream `lzw.js`/`deflate.js`/`packbits.js` deleted: a sync touching them must be ported to `rust/src/codecs.rs`).
+- Upstream PR #543 applied verbatim (`basedecoder.js`, `predictor.js`, `geotiffimage.js`, `test/predictor-byte-order.spec.js`): predictor 2 on big-endian files. Extended: predictor 3 rebuilds words in file byte order (upstream bug, not in #543). Rust predictor follows both.
+- Upstream opportunities log: `~/src/geotiff.js/plan-optimize.md` (local).
 
 - `src/rgb.ts` gray scaling: `255/(2^bits-1)` (upstream: 1-bit white → 128, WhiteIsZero 0 → 256 wraps).
 - `src/geotiff.js` re-exports `RemoteSourceOptions`/`BlockedSourceOptions`.

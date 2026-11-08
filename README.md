@@ -17,22 +17,40 @@ A drop-in for `geotiff` in NiiVue's `nv-ext-tile` only, not a general drop-in. S
 - Colour models the core declines (CMYK, YCCK) fall back to upstream's JS decoder with a warning. Malformed, 12-bit or lossless JPEG, or frames larger than the TIFF tile/strip, throw.
 - Gray `readRGB` scales `0..2^bits-1` onto `0..255`. Upstream scaled by `256/2^bits`, so 1-bit white became 128 and WhiteIsZero white wrapped to black (`src/rgb.ts`; 8-bit BlackIsZero unchanged).
 - Re-exports `RemoteSourceOptions` / `BlockedSourceOptions` (geotiff 3.0.x had them; 3.1.0 dropped them).
+- Predictors honour big-endian files: predictor 2 via upstream PR #543 (applied), predictor 3 rebuilds words in file byte order (upstream bug).
+- Deflate verifies Adler-32 on complete streams (as pako); a stream cut off at the tile-size cap is kept unverified.
 - The writer is still present but is unsupported and out of scope.
 
 ## Codecs
 
 | Tag | Codec | Implementation |
 |---|---|---|
-| 1 | Raw | upstream JS |
-| 5 | LZW | upstream JS |
+| 1 | Raw | no decode; predictor in upstream JS |
+| 5 | LZW | Rust (weezl), predictor fused |
 | 7 | JPEG | Rust (zune-jpeg); upstream JS fallback for CMYK/YCCK; 12-bit/lossless throw |
-| 8, 32946 | Deflate | upstream JS |
-| 32773 | PackBits | upstream JS |
+| 8, 32946 | Deflate | Rust (miniz_oxide), predictor fused |
+| 32773 | PackBits | Rust, predictor fused |
 | 34887 | LERC | upstream JS |
 | 50000 | ZSTD | upstream JS |
 | 50001 | WebP | upstream JS (browser native) |
 
-Predictors and other photometric conversions are upstream JS.
+Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type, little-endian samples through typed-array views (one `set()` per row for whole pixels) instead of a `DataView` call per sample.
+
+## Read benchmark
+
+`npm run bench:read`: whole-image `readRasters` (interleaved), median of 7, ms.
+
+| file (codec) | Node upstream | Node port | Bun upstream | Bun port |
+|---|---|---|---|---|
+| stripped.tiff (none, 15×u16) | 30.6 | 2.7 | 6.8 | 2.3 |
+| float32.tiff (none) | 34.9 | 2.4 | 19.9 | 2.0 |
+| packbits.tiff | 48.6 | 3.7 | 47.2 | 3.6 |
+| lzw.tiff | 142.6 | 26.3 | 136.5 | 24.1 |
+| lzw_predictor.tiff | 142.2 | 26.8 | 128.6 | 24.4 |
+| deflate.tiff | 77.8 | 18.7 | 56.7 | 18.7 |
+| deflate_predictor_tiled.tiff | 76.5 | 19.2 | 58.5 | 20.0 |
+| float32zstd.tiff (zstd, JS) | 47.6 | 15.2 | 51.5 | 14.6 |
+| CMU-1-Small-Region.svs (JPEG) | 384.3 | 30.2 | 230.5 | 29.9 |
 
 ## JPEG benchmark
 
@@ -52,7 +70,7 @@ Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engin
 
 Accuracy against libjpeg-turbo (via GDAL): ≤1 LSB on RGB and SVS tiles. On 2×2-subsampled YCbCr ≤4 LSB (zune-jpeg's chroma upsampler rounds differently), where upstream's nearest-neighbour chroma reaches 11–59 LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size: `core.wasm` is 168.6 KB raw / 61.6 KB gzip.
+Size: `core.wasm` (JPEG, LZW, Deflate, PackBits) is 198.6 KB raw / 72.9 KB gzip.
 
 ## Setup
 
@@ -87,6 +105,7 @@ scripts/make-refs.sh                # libjpeg-turbo references -> fixtures/ref
 | `npm run test:browser` | `readRGB` in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
 | `npm run test:jpeg` | JPEG corpus vs libjpeg-turbo references and upstream |
 | `npm run bench:jpeg` | per-tile JPEG decode, Node/Bun and browsers |
+| `npm run bench:read` | whole-image `readRasters`, port vs upstream |
 
 ## Upstream sync
 

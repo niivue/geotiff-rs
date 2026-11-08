@@ -21,11 +21,12 @@ async function defaultDecoderParameterFn(fileDirectory) {
     tileWidth: isTiled
       ? await fileDirectory.loadValue('TileWidth')
       : await fileDirectory.loadValue('ImageWidth'),
+    // Strips: RowsPerStrip may be 2**32-1; no strip holds more rows than the image.
     tileHeight: isTiled
       ? await fileDirectory.loadValue('TileLength')
-      : (
-        await fileDirectory.loadValue('RowsPerStrip')
-        || await fileDirectory.loadValue('ImageLength')
+      : Math.min(
+        Number(await fileDirectory.loadValue('RowsPerStrip') || Infinity),
+        Number(await fileDirectory.loadValue('ImageLength')),
       ),
     planarConfiguration: await fileDirectory.loadValue('PlanarConfiguration'),
     bitsPerSample: await fileDirectory.loadValue('BitsPerSample'),
@@ -99,7 +100,7 @@ const defaultDecoderDefinitions = [
   // LZW
   {
     cases: 5,
-    importFn: () => import('./lzw.js').then((m) => m.default),
+    importFn: () => import('./wasmcodec.js').then((m) => m.LzwDecoder),
   },
   // Old-style JPEG
   {
@@ -116,15 +117,8 @@ const defaultDecoderDefinitions = [
      * @param {import("../imagefiledirectory.js").ImageFileDirectory} fileDirectory
      */
     decoderParameterFn: async (fileDirectory) => {
-      const parameters = await defaultDecoderParameterFn(fileDirectory);
-      // Strips: RowsPerStrip may be 2**32-1, so bound the frame by the image.
-      // Tiles: frames are padded to the full tile, even past the image.
-      const tileHeight = fileDirectory.hasTag('StripOffsets')
-        ? Math.min(parameters.tileHeight, Number(await fileDirectory.loadValue('ImageLength')))
-        : parameters.tileHeight;
       return {
-        ...parameters,
-        tileHeight,
+        ...await defaultDecoderParameterFn(fileDirectory),
         JPEGTables: await fileDirectory.loadValue('JPEGTables'),
         photometricInterpretation: fileDirectory.getValue('PhotometricInterpretation'),
       };
@@ -133,12 +127,12 @@ const defaultDecoderDefinitions = [
   // Deflate / Adobe Deflate
   {
     cases: [8, 32946],
-    importFn: () => import('./deflate.js').then((m) => m.default),
+    importFn: () => import('./wasmcodec.js').then((m) => m.DeflateDecoder),
   },
   // PackBits
   {
     cases: 32773,
-    importFn: () => import('./packbits.js').then((m) => m.default),
+    importFn: () => import('./wasmcodec.js').then((m) => m.PackbitsDecoder),
   },
   // LERC
   {

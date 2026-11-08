@@ -7,6 +7,7 @@ import base64 from './core.wasm.js';
  * @property {(ptr: number, len: number) => void} dealloc
  * @property {() => number} result_ptr
  * @property {(ptr: number, len: number, ...args: number[]) => number} decode_jpeg
+ * @property {(ptr: number, len: number, ...args: number[]) => number} decode_tile
  */
 
 /** @type {Promise<CoreExports>|undefined} */
@@ -32,7 +33,7 @@ export const ErrorCode = { Malformed: 1, Unsupported: 2 };
  * Copies input into WASM memory, runs a decoder export and copies the result out,
  * so returned data survives later decodes and memory growth.
  * @param {CoreExports} wasm
- * @param {'decode_jpeg'} fn
+ * @param {'decode_jpeg'|'decode_tile'} fn
  * @param {Uint8Array} input
  * @param {...number} args extra decoder arguments (e.g. size limits)
  * @returns {{ data: Uint8Array, width: number, height: number, components: number } | number}

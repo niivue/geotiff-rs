@@ -44,6 +44,12 @@ for base in u16 i16 u32 f32 f64; do
   tiffcp -t -w 16 -l 16 -c zip:$pred "$OUT/$base.tif" "$OUT/${base}_zip_pred_tiled.tif"
 done
 
+# Big-endian (MM) predictor files: Rust path (zip) and JS path (zstd).
+tiffcp -B -c zip:2 "$OUT/u16.tif" "$OUT/u16_be_zip_pred.tif"
+tiffcp -B -c zip:3 "$OUT/f32.tif" "$OUT/f32_be_zip_pred.tif"
+tiffcp -B -c zstd:2 "$OUT/u16.tif" "$OUT/u16_be_zstd_pred.tif"
+tiffcp -B -c zstd:3 "$OUT/f32.tif" "$OUT/f32_be_zstd_pred.tif"
+
 # JPEG: YCbCr (subsampled) and RGB, strips and 16x16 tiles (shared JPEGTables).
 tiffcp -r 16 -c jpeg:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_ycbcr.tif"
 tiffcp -r 16 -c jpeg:r:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_rgb.tif"
