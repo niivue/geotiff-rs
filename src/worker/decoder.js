@@ -1,10 +1,15 @@
 /* global globalThis */
 /* eslint-disable import/no-mutable-exports */
 import { getDecoder } from '../compression/index.js';
+import { setCoreModule } from '../wasm/index.js';
 
 const worker = /** @type {Worker} */ (/** @type {unknown} */ (globalThis));
 
 worker.addEventListener('message', async (e) => {
+  if (e.data.wasmModule) {
+    setCoreModule(e.data.wasmModule); // sent once by Pool before any job
+    return;
+  }
   const { compression, decoderParameters, buffer, ...extra } = e.data;
   try {
     const decoder = await getDecoder(compression, decoderParameters);

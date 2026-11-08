@@ -66,11 +66,13 @@ Isolated per-tile decode of 130 tiles from `CMU-1-Small-Region.svs` (240×240), 
 
 End to end, `readRGB` of the full 2220×2967 level: Node 370 → 181 ms (2.0×), Bun 173 → 62 ms (2.8×). The remaining time is mostly upstream's JS window assembly.
 
+Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox / WebKit: SVS 397 → 29 / 302 → 35 / 240 → 30; LZW 132 → 26 / 129 → 42 / 112 → 28; Deflate 77 → 19 / 61 → 33 / 28 → 20. `DecompressionStream` was slower than the Rust Deflate in all three, even with every block in flight.
+
 Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engine, and WebKit decoded it with wrong colours, so it was removed. The harness remains in `bench/browser`.
 
 Accuracy against libjpeg-turbo (via GDAL): ≤1 LSB on RGB and SVS tiles. On 2×2-subsampled YCbCr ≤4 LSB (zune-jpeg's chroma upsampler rounds differently), where upstream's nearest-neighbour chroma reaches 11–59 LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size: `core.wasm` (JPEG, LZW, Deflate, PackBits) is 198.6 KB raw / 72.9 KB gzip.
+Size (`npm run check:size`, gzip): `core.wasm` 73 KB; mono's standalone `/tiff` build 224 KB across all chunks vs 118 KB with upstream (the extra is the lazily loaded, base64-inlined WASM); Pool worker 93 KB (upstream 91 KB); npm tarball 287 KB (upstream 974 KB).
 
 ## Setup
 
@@ -102,10 +104,14 @@ scripts/make-refs.sh                # libjpeg-turbo references -> fixtures/ref
 | `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (~0.1 s) |
 | `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
+| `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
 | `npm run test:browser` | `readRGB` in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
 | `npm run test:jpeg` | JPEG corpus vs libjpeg-turbo references and upstream |
 | `npm run bench:jpeg` | per-tile JPEG decode, Node/Bun and browsers |
 | `npm run bench:read` | whole-image `readRasters`, port vs upstream |
+| `npm run bench` | read + JPEG benchmarks, Node/Bun and browsers |
+| `npm run bench:openslide` | per-IFD inventory of real slides (`/Volumes/TB5/openslide` by default) |
+| `npm run check:size` | WASM, worker, tarball and standalone sizes vs upstream |
 
 ## Upstream sync
 

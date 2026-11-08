@@ -73,10 +73,16 @@ pub extern "C" fn decode_tile(
 /// relabelled RGB ids) no larger than the TIFF tile/strip. Returns 0 on
 /// success, else a jpeg::Error code.
 #[no_mangle]
-pub extern "C" fn decode_jpeg(ptr: *const u8, len: usize, max_width: usize, max_height: usize) -> i32 {
+pub extern "C" fn decode_jpeg(
+    ptr: *const u8,
+    len: usize,
+    max_width: usize,
+    max_height: usize,
+    rgb_photometric: u32,
+) -> i32 {
     // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
-    match jpeg::decode(input, max_width, max_height) {
+    match jpeg::decode(input, max_width, max_height, rgb_photometric != 0) {
         Ok((out, w, h, c)) => publish(out, w, h, c),
         Err(e) => e as i32,
     }

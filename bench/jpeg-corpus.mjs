@@ -20,6 +20,7 @@ const CASES = [
   ['test/core/rgb_jpeg_ycbcr.tif', 0, 'test/core/ref/rgb_jpeg_ycbcr.tif'],
   ['test/core/rgb_jpeg_ycbcr_tiled.tif', 0, 'test/core/ref/rgb_jpeg_ycbcr_tiled.tif'],
   ['test/core/rgb_jpeg_bigtile.tif', 0, 'test/core/ref/rgb_jpeg_bigtile.tif'],
+  ['test/data/RGBA.tiff', 0, 'fixtures/ref/RGBA.raw.tif'],
 ];
 
 const load = (lib, path) => {
@@ -45,7 +46,7 @@ for (const [path, index, refPath] of CASES) {
   const stats = {};
   for (const [name, lib] of [['port', port], ['upstream', upstream]]) {
     const image = await (await load(lib, path)).getImage(index);
-    const rgb = await image.readRGB({ interleave: true });
+    const rgb = await image.readRGB({ interleave: true, enableAlpha: true });
     if (rgb.length !== ref.length) throw new Error(`${name} ${path}: length ${rgb.length} != ${ref.length}`);
     const c = compare(rgb, ref);
     row.push(`${name} max=${c.max} rms=${c.rms} >1:${c.over1}`);

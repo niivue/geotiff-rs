@@ -121,6 +121,12 @@ class Pool {
    */
   constructor(size = defaultPoolSize, createWorker = create) {
     this.workerWrappers = null;
+    // The default worker ships without the WASM bytes; the core is compiled and
+    // posted on the first pooled decode, so a page that only creates a Pool
+    // fetches no WASM. Custom workers get nothing.
+    this.postsCore = createWorker === create;
+    /** @type {Promise<void>|null} */
+    this.coreSent = null;
     if (size) {
       this.workerWrappers = (async () => {
         const workerWrappers = [];
@@ -145,7 +151,14 @@ class Pool {
       decode: async (buffer) => {
         if (preferWorker(compression) && this.workerWrappers) {
           // select the worker with the lowest jobCount
-          const workerWrapper = (await this.workerWrappers).reduce((a, b) => {
+          const workerWrappers = await this.workerWrappers;
+          if (this.postsCore) {
+            this.coreSent ??= import('./wasm/index.js').then((m) => m.getCoreModule()).then((wasmModule) => {
+              workerWrappers.forEach((w) => w.worker.postMessage({ wasmModule }));
+            });
+            await this.coreSent;
+          }
+          const workerWrapper = workerWrappers.reduce((a, b) => {
             return a.getJobCount() < b.getJobCount() ? a : b;
           });
           const { decoded } = await workerWrapper.submitJob({ compression, decoderParameters, buffer }, [buffer]);

@@ -12,12 +12,15 @@ pub enum Error {
 }
 
 /// Decodes to interleaved 8-bit samples: gray stays 1 component, YCbCr becomes
-/// RGB, RGB ('R','G','B' ids) is passed through. Frames larger than the TIFF
-/// tile/strip (max_width x max_height) are rejected before allocating.
+/// RGB, RGB ('R','G','B' ids) is passed through. With `rgb_photometric` (TIFF
+/// says RGB), a 4-component frame is RGB + alpha: components pass through raw
+/// (zune labels it CMYK). Frames larger than the TIFF tile/strip
+/// (max_width x max_height) are rejected before allocating.
 pub fn decode(
     input: &[u8],
     max_width: usize,
     max_height: usize,
+    rgb_photometric: bool,
 ) -> Result<(Vec<u8>, usize, usize, usize), Error> {
     let limits = DecoderOptions::default()
         .set_max_width(max_width)
@@ -28,6 +31,7 @@ pub fn decode(
     let out_colorspace = match decoder.input_colorspace() {
         Some(ColorSpace::Luma) => ColorSpace::Luma,
         Some(ColorSpace::YCbCr | ColorSpace::RGB) => ColorSpace::RGB,
+        Some(ColorSpace::CMYK) if rgb_photometric => ColorSpace::CMYK,
         _ => return Err(Error::Unsupported),
     };
     decoder.set_options(limits.jpeg_set_out_colorspace(out_colorspace));
@@ -42,8 +46,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage_without_panic() {
-        assert_eq!(decode(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2], 16, 16).unwrap_err(), Error::Malformed);
-        assert!(decode(&[], 16, 16).is_err());
+        assert_eq!(decode(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2], 16, 16, false).unwrap_err(), Error::Malformed);
+        assert!(decode(&[], 16, 16, false).is_err());
     }
 
     #[test]
@@ -53,6 +57,6 @@ mod tests {
             0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x01, 0x11,
             0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xDA,
         ];
-        assert_eq!(decode(&sof, 256, 256).unwrap_err(), Error::Malformed);
+        assert_eq!(decode(&sof, 256, 256, false).unwrap_err(), Error::Malformed);
     }
 }

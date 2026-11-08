@@ -8,6 +8,8 @@ import { resolve } from 'path';
 import { chromium, firefox, webkit } from 'playwright';
 
 const root = resolve(import.meta.dirname, '../..');
+const READ_FILES = ['test/data/stripped.tiff', 'test/data/packbits.tiff', 'test/data/lzw.tiff', 'test/data/deflate.tiff',
+  'test/data/deflate_predictor_tiled.tiff', 'test/data/float32zstd.tiff', 'fixtures/CMU-1-Small-Region.svs'];
 const [file = 'fixtures/CMU-1-Small-Region.svs', index = '0'] = process.argv.slice(2);
 execFileSync('bun', ['build', 'bench/browser/bench.js', '--outfile', 'target/bench/bench.js', '--target', 'browser'], { cwd: root, stdio: 'inherit' });
 const serve = serveStatic(root);
@@ -29,6 +31,10 @@ for (const [name, type] of [['chromium', chromium], ['firefox', firefox], ['webk
     w.postMessage([`/${f}`, i]);
   }), [file, +index]);
   console.log(name, browser.version(), JSON.stringify({ main, worker }));
+  const reads = await page.evaluate((urls) => window.runRead(urls), READ_FILES.map((f) => `/${f}`));
+  for (const [url, r] of Object.entries(reads)) {
+    console.log(`  ${name} ${url}: ${JSON.stringify(r)}${r.port ? ` ${(r.upstream / r.port).toFixed(1)}x` : ''}`);
+  }
   await browser.close();
 }
 server.close();

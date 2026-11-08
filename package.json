@@ -34,7 +34,11 @@
     "bench:jpeg": "node bench/jpeg-bench.mjs && node bench/browser/run.mjs",
     "test:browser": "npm run build && node test/browser/run.mjs",
     "test:full": "npm run build && mocha --full-trace test/*.spec.js",
-    "bench:read": "node bench/read-bench.mjs && bun bench/read-bench.mjs"
+    "bench:read": "node bench/read-bench.mjs && bun bench/read-bench.mjs",
+    "bench": "npm run bench:read && npm run bench:jpeg",
+    "bench:openslide": "node bench/openslide-inventory.mjs",
+    "check:size": "npm run build && scripts/check-size.sh",
+    "test:mono": "npm run build && scripts/mono-acceptance.sh"
   },
   "browser": {
     "fs": false,

@@ -96,7 +96,7 @@ export default class JpegWasmDecoder extends BaseDecoder {
   async decodeBlock(buffer) {
     const jpeg = spliceJpeg(this.tables, new Uint8Array(buffer), this.rgb);
     const { tileWidth, tileHeight } = this.parameters;
-    const result = callDecoder(await getCore(), 'decode_jpeg', jpeg, tileWidth, tileHeight);
+    const result = callDecoder(await getCore(), 'decode_jpeg', jpeg, tileWidth, tileHeight, this.rgb ? 1 : 0);
     if (typeof result !== 'number') {
       return result.data.buffer;
     }

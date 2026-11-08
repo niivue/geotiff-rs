@@ -96,3 +96,48 @@ if (typeof window !== 'undefined') {
 } else {
   self.onmessage = async (e) => self.postMessage(await run(...e.data));
 }
+
+// Whole-image readRasters, port vs upstream, and Deflate block decode: Rust core
+// vs DecompressionStream (one at a time, and all blocks in flight).
+import * as portLib from '../../dist-module/geotiff.js';
+import * as upLib from '../../.upstream/dist-module/geotiff.js';
+
+async function median(fn, n = 5) {
+  await fn();
+  const runs = [];
+  for (let r = 0; r < n; r++) {
+    const t0 = performance.now();
+    await fn();
+    runs.push(performance.now() - t0);
+  }
+  return +runs.sort((a, b) => a - b)[n >> 1].toFixed(1);
+}
+
+async function runRead(urls) {
+  const out = {};
+  for (const url of urls) {
+    const ab = await (await fetch(url)).arrayBuffer();
+    const row = {};
+    for (const [name, lib] of [['upstream', upLib], ['port', portLib]]) {
+      const image = await (await lib.fromArrayBuffer(ab.slice(0))).getImage(0);
+      row[name] = await median(() => image.readRasters({ interleave: true }));
+    }
+    out[url] = row;
+  }
+  const ab = await (await fetch(urls.find((u) => u.includes('deflate.tiff')))).arrayBuffer();
+  const image = await (await portLib.fromArrayBuffer(ab)).getImage(0);
+  const offsets = await image.fileDirectory.loadValue('StripOffsets');
+  const counts = await image.fileDirectory.loadValue('StripByteCounts');
+  const blocks = Array.from(offsets, (o, i) => new Uint8Array(ab, Number(o), Number(counts[i])));
+  const core = await getCore();
+  const native = async (u) => new Uint8Array(await new Response(
+    new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  out.deflateBlocks = {
+    blocks: blocks.length,
+    rust: await median(async () => { for (const b of blocks) callDecoder(core, 'decode_tile', b, 8, 1 << 20, 1, 1, 1, 1, 1); }),
+    streamSequential: await median(async () => { for (const b of blocks) await native(b); }),
+    streamAllInFlight: await median(() => Promise.all(blocks.map(native))),
+  };
+  return out;
+}
+if (typeof window !== 'undefined') window.runRead = runRead;

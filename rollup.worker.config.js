@@ -12,6 +12,11 @@ export default {
     inlineDynamicImports: true,
   },
   plugins: [
+    {
+      // The pool posts the compiled core to its workers; keep the bytes out of the worker.
+      name: 'stub wasm bytes',
+      load: (id) => (id.endsWith('/wasm/core.wasm.js') ? "export default '';" : null),
+    },
     resolve({ browser: true }),
     commonjs(),
     terser(),

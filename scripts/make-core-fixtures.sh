@@ -56,6 +56,8 @@ tiffcp -r 16 -c jpeg:r:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_rgb.tif"
 tiffcp -t -w 16 -l 16 -c jpeg:r:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_rgb_tiled.tif"
 tiffcp -t -w 16 -l 16 -c jpeg:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_ycbcr_tiled.tif"
 tiffcp -r 16 -c jpeg:90 "$OUT/gray.tif" "$OUT/gray_jpeg.tif"
+# RGB + unassociated alpha as 4-component JPEG (decoded raw, no colour transform).
+tiffcp -r 16 -c jpeg:r:90 "$OUT/rgba.tif" "$OUT/rgba_jpeg.tif"
 # One 64x64 tile larger than the image: the JPEG frame is padded past it.
 tiffcp -t -w 64 -l 64 -c jpeg:r:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_bigtile.tif"
 for f in "$OUT"/*jpeg*.tif; do

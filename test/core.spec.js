@@ -54,6 +54,7 @@ describe('core fixtures: lossless codecs match uncompressed', () => {
 // 2026-11-08): no further from libjpeg-turbo than upstream (bench/jpeg-corpus.mjs).
 const JPEG = {
   rgb_jpeg_rgb: 1, rgb_jpeg_rgb_tiled: 1, rgb_jpeg_bigtile: 1, rgb_jpeg_ycbcr: 4, rgb_jpeg_ycbcr_tiled: 4, gray_jpeg: 1,
+  rgba_jpeg: 1,
 };
 
 describe('core fixtures: JPEG vs libjpeg-turbo, in the WASM core', () => {
@@ -64,7 +65,7 @@ describe('core fixtures: JPEG vs libjpeg-turbo, in the WASM core', () => {
   for (const [name, bound] of Object.entries(JPEG)) {
     it(name, async () => {
       const image = await open(name);
-      const got = await image.readRGB({ interleave: true });
+      const got = await image.readRGB({ interleave: true, enableAlpha: true });
       const ref = await raster(`ref/${name}`);
       const want = ref.length === got.length ? ref : Uint8Array.from(got, (_, i) => ref[Math.floor(i / 3)]);
       expect(maxDiff(got, want)).to.be.at.most(bound);
@@ -210,5 +211,59 @@ describe('core: fast copy keeps upstream semantics', () => {
       error = e;
     }
     expect(error).to.be.an('error');
+  });
+});
+
+describe('core: Pool workers (compiled WASM module posted by the pool)', () => {
+  let Pool;
+  let pool;
+  before(async () => {
+    ({ Pool } = await import('../dist-module/geotiff.js'));
+    pool = new Pool(2);
+  });
+  after(() => pool?.destroy());
+
+  it('decodes Rust codecs and JPEG in workers exactly as on the main thread', async () => {
+    for (const name of ['rgb_zip_pred_tiled', 'gray_lzw_pred', 'bw_packbits', 'f32_be_zip_pred', 'rgb_jpeg_rgb_tiled', 'rgba_jpeg']) {
+      const image = await open(name);
+      const plain = await image.readRasters({ interleave: true });
+      const pooled = await image.readRasters({ interleave: true, pool });
+      expect(maxDiff(pooled, plain), name).to.equal(0);
+    }
+  });
+
+  it('rejects a corrupt tile and keeps working', async () => {
+    const b = readFileSync('test/core/gray_zip.tif');
+    const ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+    const image = await (await fromArrayBuffer(ab)).getImage(0);
+    const offset = Number((await image.fileDirectory.loadValue('StripOffsets'))[0]);
+    new Uint8Array(ab)[offset + 10] ^= 0xFF; // breaks the stream or its Adler-32
+    let error;
+    try {
+      await image.readRasters({ pool });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.be.an('error');
+    expect(await (await open('gray_zip')).readRasters({ pool, interleave: true })).to.have.lengthOf(W * H);
+  });
+
+  it('honours an aborted signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let error;
+    try {
+      await (await open('rgb_zip')).readRasters({ pool, signal: controller.signal });
+    } catch (e) {
+      error = e;
+    }
+    expect(error?.name).to.equal('AbortError');
+  });
+
+  it('decodes on the main thread after destroy()', async () => {
+    const spare = new Pool(1);
+    await spare.destroy();
+    const got = await (await open('rgb_lzw')).readRasters({ pool: spare, interleave: true });
+    expect(maxDiff(got, await raster('rgb'))).to.equal(0);
   });
 });
