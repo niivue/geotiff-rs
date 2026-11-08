@@ -1,0 +1,56 @@
+//! WASM decode core for @niivue/geotiff. Raw C ABI: JS copies input into
+//! memory from `alloc`, calls a decoder, reads `RESULT`, copies the output out
+//! and frees it. Errors are small codes; JS formats messages.
+
+use std::alloc::{alloc as sys_alloc, dealloc as sys_dealloc, Layout};
+
+pub mod jpeg;
+
+/// [out_ptr, out_len, width, height, components] of the last successful decode.
+static mut RESULT: [u32; 5] = [0; 5];
+
+#[no_mangle]
+pub extern "C" fn result_ptr() -> *const u32 {
+    std::ptr::addr_of!(RESULT) as *const u32
+}
+
+#[no_mangle]
+pub extern "C" fn alloc(len: usize) -> *mut u8 {
+    if len == 0 {
+        return std::ptr::NonNull::dangling().as_ptr();
+    }
+    // SAFETY: non-zero size, align 1.
+    unsafe { sys_alloc(Layout::from_size_align_unchecked(len, 1)) }
+}
+
+#[no_mangle]
+pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+    if len != 0 {
+        // SAFETY: ptr/len came from `alloc` or a leaked Box<[u8]>.
+        unsafe { sys_dealloc(ptr, Layout::from_size_align_unchecked(len, 1)) }
+    }
+}
+
+/// Hands a decoded buffer to JS. Returns 0 (ok).
+fn publish(out: Vec<u8>, width: usize, height: usize, components: usize) -> i32 {
+    // A boxed slice's allocation is exactly len bytes, as `dealloc` assumes.
+    let out = out.into_boxed_slice();
+    let len = out.len();
+    let ptr = Box::into_raw(out) as *mut u8;
+    // SAFETY: single-threaded.
+    unsafe { RESULT = [ptr as u32, len as u32, width as u32, height as u32, components as u32] };
+    0
+}
+
+/// Decodes a complete JPEG stream (JS has already spliced JPEGTables and
+/// relabelled RGB ids) no larger than the TIFF tile/strip. Returns 0 on
+/// success, else a jpeg::Error code.
+#[no_mangle]
+pub extern "C" fn decode_jpeg(ptr: *const u8, len: usize, max_width: usize, max_height: usize) -> i32 {
+    // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
+    let input = unsafe { std::slice::from_raw_parts(ptr, len) };
+    match jpeg::decode(input, max_width, max_height) {
+        Ok((out, w, h, c)) => publish(out, w, h, c),
+        Err(e) => e as i32,
+    }
+}

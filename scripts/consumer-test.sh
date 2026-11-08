@@ -1,0 +1,22 @@
+#!/bin/bash
+# Runs mono's nv-ext-tile TIFF tests, copied verbatim, against the packed
+# tarball installed under the `geotiff` key, then typechecks them with
+# nv-ext-tile's tsconfig (@niivue/niivue types from mono's built package).
+# MONO defaults to ~/src/mono.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+MONO=${MONO:-$HOME/src/mono}
+WORK=$(mktemp -d)
+cd "$ROOT" && TARBALL="$ROOT/$(npm pack --silent | tail -1)"
+trap 'rm -rf "$WORK" "$TARBALL"' EXIT
+mkdir -p "$WORK/src"
+cp "$MONO/packages/nv-ext-tile/src/tiff.ts" "$MONO/packages/nv-ext-tile/src/tiff.test.ts" "$WORK/src/"
+cp "$MONO/packages/nv-ext-tile/tsconfig.json" "$WORK/"
+cd "$WORK"
+echo '{"name":"consumer","type":"module","private":true}' > package.json
+bun add --silent "geotiff@$TARBALL" typescript@~5.8.3 @types/bun >/dev/null
+mkdir -p node_modules/@niivue && ln -s "$MONO/packages/niivue" node_modules/@niivue/niivue
+name=$(bun -e "console.log(require('geotiff/package.json').name)")
+[ "$name" = "@niivue/geotiff" ] || { echo "geotiff resolved to $name"; exit 1; }
+bun test src/tiff.test.ts
+bunx tsc --noEmit -p . && echo "typecheck ok"

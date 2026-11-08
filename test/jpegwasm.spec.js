@@ -1,0 +1,75 @@
+import { expect } from 'chai';
+import { readFileSync } from 'fs';
+import { fromArrayBuffer } from '../dist-module/geotiff.js';
+import { getDecoder, getDecoderParameters } from '../dist-module/compression/index.js';
+import { spliceJpeg } from '../dist-module/compression/jpegwasm.js';
+import { callDecoder, getCore } from '../dist-module/wasm/index.js';
+
+// RGB JPEG in 16x16 tiles with shared JPEGTables (test/core, checked in).
+async function firstTile() {
+  const b = readFileSync('test/core/rgb_jpeg_rgb_tiled.tif');
+  const ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+  const image = await (await fromArrayBuffer(ab)).getImage(0);
+  const dir = image.fileDirectory;
+  const offset = Number((await dir.loadValue('TileOffsets'))[0]);
+  const count = Number((await dir.loadValue('TileByteCounts'))[0]);
+  const tables = await dir.loadValue('JPEGTables');
+  const tile = new Uint8Array(ab, offset, count);
+  return { dir, tile, jpeg: spliceJpeg(tables, tile, true) };
+}
+
+describe('JPEG (Rust core)', () => {
+  it('relabels Aperio-style component ids 0,1,2 as R,G,B in SOF and SOS', () => {
+    // SOI, SOF0 (16x16, 3 components ids 0,1,2), SOS header referencing them.
+    const tile = new Uint8Array([
+      0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03,
+      0x00, 0x11, 0x00, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00,
+      0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x3F, 0x00,
+    ]);
+    const before = tile.slice();
+    const out = spliceJpeg(undefined, tile, true);
+    expect(tile).to.deep.equal(before); // source untouched
+    expect([out[12], out[15], out[18]]).to.deep.equal([0x52, 0x47, 0x42]);
+    expect([out[26], out[28], out[30]]).to.deep.equal([0x52, 0x47, 0x42]);
+  });
+
+  it('decodes a tile in the core and keeps the result across later decodes', async () => {
+    const { jpeg } = await firstTile();
+    const core = await getCore();
+    const result = callDecoder(core, 'decode_jpeg', jpeg, 16, 16);
+    expect(result).to.include({ width: 16, height: 16, components: 3 });
+    const copy = result.data.slice();
+    for (let i = 0; i < 20; i++) callDecoder(core, 'decode_jpeg', jpeg, 16, 16);
+    expect(result.data).to.deep.equal(copy);
+  });
+
+  it('rejects truncated, garbage and oversized streams without breaking the core', async () => {
+    const { jpeg } = await firstTile();
+    const core = await getCore();
+    for (const bad of [jpeg.subarray(0, 300), jpeg.subarray(0, jpeg.length >> 1), new Uint8Array(64).fill(0xFF), new Uint8Array(0)]) {
+      const result = callDecoder(core, 'decode_jpeg', bad, 16, 16);
+      // A truncated scan may decode with zero fill; it must never trap.
+      expect(typeof result === 'number' || result.data.length === result.width * result.height * result.components).to.equal(true);
+    }
+    expect(callDecoder(core, 'decode_jpeg', jpeg, 8, 16)).to.equal(1); // frame wider than the tile
+    expect(callDecoder(core, 'decode_jpeg', jpeg, 16, 16).width).to.equal(16);
+  });
+
+  it('throws on a frame larger than its tile instead of falling back', async () => {
+    const { dir, tile } = await firstTile();
+    const decoder = await getDecoder(7, { ...(await getDecoderParameters(7, dir)), tileWidth: 8, tileHeight: 8 });
+    let error;
+    try {
+      await decoder.decode(tile.slice().buffer);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).to.be.an('error');
+  });
+
+  it('decodes through the registered decoder', async () => {
+    const { dir, tile } = await firstTile();
+    const decoder = await getDecoder(7, await getDecoderParameters(7, dir));
+    expect((await decoder.decode(tile.slice().buffer)).byteLength).to.equal(16 * 16 * 3);
+  });
+});

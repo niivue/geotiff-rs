@@ -1,0 +1,27 @@
+# Node / build output
+node_modules
+dist-module
+src/wasm/core.wasm.js
+*.tgz
+
+# Rust (Cargo.lock stays tracked for reproducible WASM builds)
+target/
+pkg/
+**/*.rs.bk
+*.pdb
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Local data
+.upstream
+fixtures/*.svs
+fixtures/ref
+
+# Local scratch: plans, notes, throwaway files. Never checked in.
+audit_*.md
+plan*.md
+/scratch/

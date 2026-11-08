@@ -1,0 +1,58 @@
+use zune_core::bytestream::ZCursor;
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
+
+#[repr(i32)]
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    Malformed = 1,
+    /// Component count or colour model the JS fallback should handle.
+    Unsupported = 2,
+}
+
+/// Decodes to interleaved 8-bit samples: gray stays 1 component, YCbCr becomes
+/// RGB, RGB ('R','G','B' ids) is passed through. Frames larger than the TIFF
+/// tile/strip (max_width x max_height) are rejected before allocating.
+pub fn decode(
+    input: &[u8],
+    max_width: usize,
+    max_height: usize,
+) -> Result<(Vec<u8>, usize, usize, usize), Error> {
+    let limits = DecoderOptions::default()
+        .set_max_width(max_width)
+        .set_max_height(max_height)
+        .set_strict_mode(false);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(input), limits);
+    decoder.decode_headers().map_err(|_| Error::Malformed)?;
+    let out_colorspace = match decoder.input_colorspace() {
+        Some(ColorSpace::Luma) => ColorSpace::Luma,
+        Some(ColorSpace::YCbCr | ColorSpace::RGB) => ColorSpace::RGB,
+        _ => return Err(Error::Unsupported),
+    };
+    decoder.set_options(limits.jpeg_set_out_colorspace(out_colorspace));
+    let pixels = decoder.decode().map_err(|_| Error::Malformed)?;
+    let (w, h) = decoder.dimensions().ok_or(Error::Malformed)?;
+    Ok((pixels, w, h, out_colorspace.num_components()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_garbage_without_panic() {
+        assert_eq!(decode(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2], 16, 16).unwrap_err(), Error::Malformed);
+        assert!(decode(&[], 16, 16).is_err());
+    }
+
+    #[test]
+    fn rejects_frames_larger_than_the_tile() {
+        // SOI, SOF0 declaring 65535 x 65535 x 3: must fail at the header, not allocate.
+        let sof = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x01, 0x11,
+            0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xDA,
+        ];
+        assert_eq!(decode(&sof, 256, 256).unwrap_err(), Error::Malformed);
+    }
+}

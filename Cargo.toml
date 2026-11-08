@@ -1,0 +1,20 @@
+[package]
+name = "geotiff-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+path = "rust/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+zune-core = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
