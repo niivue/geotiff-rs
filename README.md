@@ -2,7 +2,7 @@
 
 [geotiff.js](https://github.com/geotiffjs/geotiff.js) v3.1.0 with a Rust/WASM decode core, for NiiVue.
 
-A drop-in for `geotiff` in NiiVue's `nv-ext-tile` only, not a general drop-in. Scope is NiiVue's TIFF/SVS read path. Not yet published.
+A drop-in for `geotiff` in NiiVue's `nv-ext-tile` only, not a general drop-in. Scope is NiiVue's TIFF/SVS read path. Not yet published (3.1.0 pending owner approval).
 
 ```json
 "dependencies": { "geotiff": "npm:@niivue/geotiff@^3.1.0" }
@@ -44,7 +44,7 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 | 7 | JPEG | Rust (zune-jpeg); upstream JS fallback for CMYK/YCCK; 12-bit/lossless throw |
 | 8, 32946 | Deflate | Rust (miniz_oxide), predictor fused |
 | 32773 | PackBits | Rust, predictor fused |
-| 33003, 33005, 34712 | JPEG 2000 (Aperio YCbCr / RGB, TIFF) | Rust (hayro-jpeg2000), separate WASM module loaded on the first JPEG 2000 tile; omit with `GEOTIFF_J2K=0` and register your own via `addDecoder` |
+| 33003, 33005, 34712 | JPEG 2000 (Aperio YCbCr / RGB, TIFF) | Rust (hayro-jpeg2000), separate WASM module loaded on the first JPEG 2000 tile; omit with `GEOTIFF_J2K=0` and register your own via `addDecoder(…, preferWorker = false)` (registrations do not reach the default Pool workers) |
 | 34887 | LERC | upstream JS |
 | 50000 | ZSTD | upstream JS |
 | 50001 | WebP | upstream JS (browser native) |
@@ -118,8 +118,8 @@ scripts/make-refs.sh                # libjpeg-turbo references -> fixtures/ref
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → inlined base64 module (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (~0.1 s) |
-| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures |
+| `npm test` | build, `cargo test --all-features` (both WASM modules), core Mocha suite on checked-in fixtures only (9 Rust + 125 Mocha) |
+| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (249) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
 | `npm run test:browser` | `readRGB` in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
@@ -148,4 +148,4 @@ Review the patch before applying it. Port decoder changes to `rust/`, rerun ever
 
 ## License
 
-MIT (`LICENSE`), including the upstream geotiff.js notice (© 2015 EOX IT Services GmbH). zune-jpeg is MIT/Apache-2.0/Zlib.
+MIT (`LICENSE`), including the upstream geotiff.js notice (© 2015 EOX IT Services GmbH). Bundled Rust crates (zune-jpeg, weezl, miniz_oxide, hayro-jpeg2000) are MIT-compatible; notices in `LICENSE`.
