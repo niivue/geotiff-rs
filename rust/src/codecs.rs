@@ -7,12 +7,7 @@ use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 use weezl::{decode::Decoder, BitOrder, LzwStatus};
 
-#[repr(i32)]
-#[derive(Debug, PartialEq)]
-pub enum Error {
-    Malformed = 1,
-    Unsupported = 2,
-}
+pub use crate::Error;
 
 /// Decodes `input` (TIFF Compression tag value) into at most `max_len` bytes.
 pub fn decode(compression: u32, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {

@@ -25,3 +25,4 @@ fixtures/ref
 audit_*.md
 plan*.md
 /scratch/
+src/wasm/j2k.wasm.js

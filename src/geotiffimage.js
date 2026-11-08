@@ -891,8 +891,9 @@ class GeoTIFFImage {
         data = fromCMYK(raster);
         break;
       case photometricInterpretations.YCbCr:
-        // The JPEG decoder already returns RGB (compression/jpegwasm.js).
-        data = fileDirectory.getValue('Compression') === 7 ? /** @type {Uint8Array} */ (raster) : fromYCbCr(raster);
+        // The JPEG and JPEG 2000 decoders already return RGB.
+        data = [7, 33003, 33005, 34712].includes(Number(fileDirectory.getValue('Compression')))
+          ? /** @type {Uint8Array} */ (raster) : fromYCbCr(raster);
         break;
       case photometricInterpretations.CIELab:
         data = fromCIELab(raster);

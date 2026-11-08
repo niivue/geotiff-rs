@@ -137,10 +137,10 @@ describe('core fixtures: lossless codecs reject bombs and garbage', () => {
 
 // Minimal little-endian TIFF, one uncompressed strip or tile, for layouts the
 // fixture tools cannot write. Values longer than 4 bytes go after the IFD.
-function makeTiff({ width, height, bits, formats, data, tile, byteCount }) {
+function makeTiff({ width, height, bits, formats, data, tile, byteCount, compression = 1 }) {
   const spp = bits.length;
   const entries = [
-    [256, 3, [width]], [257, 3, [height]], [258, 3, bits], [259, 3, [1]], [262, 3, [spp >= 3 ? 2 : 1]],
+    [256, 3, [width]], [257, 3, [height]], [258, 3, bits], [259, 3, [compression]], [262, 3, [spp >= 3 ? 2 : 1]],
     [277, 3, [spp]], [284, 3, [1]], [339, 3, formats],
     ...(tile ? [[322, 3, [tile]], [323, 3, [tile]], [324, 4, [0]], [325, 4, [byteCount ?? data.length]]]
       : [[273, 4, [0]], [278, 3, [height]], [279, 4, [byteCount ?? data.length]]]),
@@ -265,5 +265,58 @@ describe('core: Pool workers (compiled WASM module posted by the pool)', () => {
     await spare.destroy();
     const got = await (await open('rgb_lzw')).readRasters({ pool: spare, interleave: true });
     expect(maxDiff(got, await raster('rgb'))).to.equal(0);
+  });
+});
+
+describe('core: JPEG 2000 tiles (separate WASM module)', () => {
+  // Lossless OpenJPEG codestreams of the core image: decode must be exact.
+  for (const [name, compression, bits, base] of [
+    ['rgb.j2k', 33005, [8, 8, 8], 'rgb'], ['rgb.j2k', 34712, [8, 8, 8], 'rgb'], ['gray.j2k', 34712, [8], 'gray'],
+  ]) {
+    it(`${name} as compression ${compression}`, async () => {
+      const data = readFileSync(`test/core/${name}`);
+      const image = await (await makeTiff({ width: W, height: H, bits, formats: bits.map(() => 1), data, compression })).getImage(0);
+      expect(maxDiff(await image.readRasters({ interleave: true }), await raster(base))).to.equal(0);
+    });
+  }
+
+  it('rejects a codestream whose samples do not match the TIFF', async () => {
+    const data = readFileSync('test/core/gray.j2k');
+    const image = await (await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data, compression: 34712 })).getImage(0);
+    let error;
+    try {
+      await image.readRasters({ interleave: true });
+    } catch (e) {
+      error = e;
+    }
+    expect(error?.message).to.match(/does not match the tile/);
+  });
+
+  it('rejects a codestream larger than its strip', async () => {
+    const data = readFileSync('test/core/rgb.j2k');
+    const tiff = await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data, compression: 33005 });
+    const image = await tiff.getImage(0);
+    let error;
+    try {
+      await image.readRasters({ window: [0, 0, 8, 8], interleave: true, width: 8, height: 8 }); // same frame, same tile: fine
+      const { getDecoder } = await import('../dist-module/compression/index.js');
+      await (await getDecoder(33005, { tileWidth: 16, tileHeight: 16, predictor: 1, bitsPerSample: [8, 8, 8], planarConfiguration: 1 }))
+        .decode(new Uint8Array(data).buffer);
+    } catch (e) {
+      error = e;
+    }
+    expect(error?.message).to.match(/larger than 16x16/);
+  });
+});
+
+describe('core: JPEG 2000 in Pool workers (j2k module posted on first use)', () => {
+  it('matches the main thread', async () => {
+    const { Pool } = await import('../dist-module/geotiff.js');
+    const pool = new Pool(2);
+    const data = readFileSync('test/core/rgb.j2k');
+    const image = await (await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data, compression: 33005 })).getImage(0);
+    const pooled = await image.readRasters({ interleave: true, pool });
+    await pool.destroy();
+    expect(maxDiff(pooled, await raster('rgb'))).to.equal(0);
   });
 });

@@ -4,8 +4,21 @@
 
 use std::alloc::{alloc as sys_alloc, dealloc as sys_dealloc, Layout};
 
+#[cfg(feature = "core")]
 pub mod codecs;
+#[cfg(feature = "j2k")]
+pub mod jp2k;
+#[cfg(feature = "core")]
 pub mod jpeg;
+
+/// Error codes shared by every decoder export; JS formats the messages.
+#[repr(i32)]
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    Malformed = 1,
+    /// A layout or colour model the JS side should handle or report.
+    Unsupported = 2,
+}
 
 /// [out_ptr, out_len, width, height, components] of the last successful decode.
 static mut RESULT: [u32; 5] = [0; 5];
@@ -45,7 +58,8 @@ fn publish(out: Vec<u8>, width: usize, height: usize, components: usize) -> i32 
 
 /// Decodes an LZW, Deflate or PackBits tile/strip into at most `max_len` bytes,
 /// then undoes `predictor` (1 = none) over rows of `width * stride` samples of
-/// `bytes_per_sample` bytes in the file's byte order. Returns 0 on success, else a codecs::Error code.
+/// `bytes_per_sample` bytes in the file's byte order. Returns 0 on success, else an Error code.
+#[cfg(feature = "core")]
 #[no_mangle]
 pub extern "C" fn decode_tile(
     ptr: *const u8,
@@ -69,9 +83,23 @@ pub extern "C" fn decode_tile(
     }
 }
 
+/// Decodes a JPEG 2000 codestream no larger than the TIFF tile. Returns 0 on
+/// success, else an Error code.
+#[cfg(feature = "j2k")]
+#[no_mangle]
+pub extern "C" fn decode_j2k(ptr: *const u8, len: usize, max_width: usize, max_height: usize) -> i32 {
+    // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
+    let input = unsafe { std::slice::from_raw_parts(ptr, len) };
+    match jp2k::decode(input, max_width, max_height) {
+        Ok((out, w, h, c)) => publish(out, w, h, c),
+        Err(e) => e as i32,
+    }
+}
+
 /// Decodes a complete JPEG stream (JS has already spliced JPEGTables and
 /// relabelled RGB ids) no larger than the TIFF tile/strip. Returns 0 on
-/// success, else a jpeg::Error code.
+/// success, else an Error code.
+#[cfg(feature = "core")]
 #[no_mangle]
 pub extern "C" fn decode_jpeg(
     ptr: *const u8,

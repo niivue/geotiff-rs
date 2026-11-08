@@ -7,7 +7,7 @@ const worker = /** @type {Worker} */ (/** @type {unknown} */ (globalThis));
 
 worker.addEventListener('message', async (e) => {
   if (e.data.wasmModule) {
-    setCoreModule(e.data.wasmModule); // sent once by Pool before any job
+    setCoreModule(e.data.name, e.data.wasmModule); // sent by Pool before the first job needing it
     return;
   }
   const { compression, decoderParameters, buffer, ...extra } = e.data;

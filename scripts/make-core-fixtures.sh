@@ -4,7 +4,8 @@
 # rows all end partially. rgb, gray, bw (1-bit; all three flattened on white), rgba
 # (unassociated) and rgba_assoc (premultiplied, uncompressed only), with every codec
 # NiiVue reads. JPEG references are GDAL (libtiff + libjpeg-turbo) decodes.
-# Needs ImageMagick, libtiff tools, GDAL, and uv (Homebrew GDAL lacks LERC).
+# Needs ImageMagick, libtiff tools, GDAL, OpenJPEG (opj_compress), and uv
+# (Homebrew GDAL lacks LERC).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=test/core
@@ -63,6 +64,11 @@ tiffcp -t -w 64 -l 64 -c jpeg:r:90 "$OUT/rgb.tif" "$OUT/rgb_jpeg_bigtile.tif"
 for f in "$OUT"/*jpeg*.tif; do
   gdal_translate -q -of GTiff -co COMPRESS=NONE -co INTERLEAVE=PIXEL "$f" "$OUT/ref/$(basename "$f")"
 done
+
+# Lossless JPEG 2000 codestreams (OpenJPEG, reversible 5/3 + RCT); the core
+# spec wraps them in TIFFs with compression 33005 / 34712.
+magick "$OUT/rgb.tif" "$TMP/rgb.ppm" && opj_compress -i "$TMP/rgb.ppm" -o "$OUT/rgb.j2k" >/dev/null
+magick "$OUT/gray.tif" "$TMP/gray.pgm" && opj_compress -i "$TMP/gray.pgm" -o "$OUT/gray.j2k" >/dev/null
 
 # Lossless LERC.
 uv run --quiet --with rasterio python - "$OUT" <<'PY'

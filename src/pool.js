@@ -1,4 +1,4 @@
-import { getDecoder, preferWorker } from './compression/index.js';
+import { getDecoder, JPEG2000, preferWorker } from './compression/index.js';
 import create from './worker/create.js';
 
 const defaultPoolSize = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 2) : 2;
@@ -125,8 +125,8 @@ class Pool {
     // posted on the first pooled decode, so a page that only creates a Pool
     // fetches no WASM. Custom workers get nothing.
     this.postsCore = createWorker === create;
-    /** @type {Promise<void>|null} */
-    this.coreSent = null;
+    /** @type {Record<string, Promise<void>>} */
+    this.coreSent = {};
     if (size) {
       this.workerWrappers = (async () => {
         const workerWrappers = [];
@@ -153,10 +153,11 @@ class Pool {
           // select the worker with the lowest jobCount
           const workerWrappers = await this.workerWrappers;
           if (this.postsCore) {
-            this.coreSent ??= import('./wasm/index.js').then((m) => m.getCoreModule()).then((wasmModule) => {
-              workerWrappers.forEach((w) => w.worker.postMessage({ wasmModule }));
+            const name = JPEG2000.includes(compression) ? 'j2k' : 'core';
+            this.coreSent[name] ??= import('./wasm/index.js').then((m) => m.getCoreModule(name)).then((wasmModule) => {
+              workerWrappers.forEach((w) => w.worker.postMessage({ name, wasmModule }));
             });
-            await this.coreSent;
+            await this.coreSent[name];
           }
           const workerWrapper = workerWrappers.reduce((a, b) => {
             return a.getJobCount() < b.getJobCount() ? a : b;

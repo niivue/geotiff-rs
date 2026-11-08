@@ -10,6 +10,9 @@
 /** @type {Map<number | undefined, RegistryEntry>} */
 const registry = new Map();
 
+/** TIFF compressions decoded by the separate JPEG 2000 WASM module. */
+export const JPEG2000 = [33003, 33005, 34712];
+
 /**
  * Default decoder parameter retrieval function
  * @param {import("../imagefiledirectory.js").ImageFileDirectory} fileDirectory
@@ -123,6 +126,11 @@ const defaultDecoderDefinitions = [
         photometricInterpretation: fileDirectory.getValue('PhotometricInterpretation'),
       };
     },
+  },
+  // JPEG 2000: Aperio YCbCr (33003), Aperio RGB/MCT (33005), JPEG2000 (34712)
+  {
+    cases: JPEG2000,
+    importFn: () => import('./jp2kwasm.js').then((m) => m.default),
   },
   // Deflate / Adobe Deflate
   {

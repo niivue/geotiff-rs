@@ -3,13 +3,7 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
-#[repr(i32)]
-#[derive(Debug, PartialEq)]
-pub enum Error {
-    Malformed = 1,
-    /// Component count or colour model the JS fallback should handle.
-    Unsupported = 2,
-}
+pub use crate::Error;
 
 /// Decodes to interleaved 8-bit samples: gray stays 1 component, YCbCr becomes
 /// RGB, RGB ('R','G','B' ids) is passed through. With `rgb_photometric` (TIFF

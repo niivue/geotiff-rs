@@ -27,11 +27,13 @@ A NiiVue drop-in, not a general one. Supported: the TIFF/SVS read path used by
 `@niivue/nv-ext-tile` (pyramids, tiles, windows, `readRGB`/`readRasters`, Pool,
 abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 
-- Aperio JPEG 2000 (compression 33003/33005); old-style JPEG (6).
+- Old-style JPEG (6). (Aperio JPEG 2000 33003/33005 is supported, unlike upstream.)
 - 12-bit and lossless JPEG throw (upstream's JS decoder handled 12-bit).
 - NDPI pyramids are single-JPEG strips, not tiles; nv-ext-tile rejects them.
 - The writer (`writeArrayBuffer`) still ships, untested and unsupported.
 - Pool works in browsers, Node and Bun (upstream hangs in Bun).
+- Missing tiles (TileByteCounts 0, e.g. Philips sparse slides) read as zeros (black); OpenSlide shows them transparent.
+- Vendor tile placement (Ventana BIF joints, Trestle overlaps, Leica SCN offsets, NDPI virtual tiles) is consumer logic; raw tiles decode.
 
 ## Codecs
 
@@ -42,6 +44,7 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 | 7 | JPEG | Rust (zune-jpeg); upstream JS fallback for CMYK/YCCK; 12-bit/lossless throw |
 | 8, 32946 | Deflate | Rust (miniz_oxide), predictor fused |
 | 32773 | PackBits | Rust, predictor fused |
+| 33003, 33005, 34712 | JPEG 2000 (Aperio YCbCr / RGB, TIFF) | Rust (hayro-jpeg2000), separate WASM module loaded on the first JPEG 2000 tile; omit with `GEOTIFF_J2K=0` and register your own via `addDecoder` |
 | 34887 | LERC | upstream JS |
 | 50000 | ZSTD | upstream JS |
 | 50001 | WebP | upstream JS (browser native) |
@@ -82,9 +85,11 @@ Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox 
 
 Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engine, and WebKit decoded it with wrong colours, so it was removed. The harness remains in `bench/browser`.
 
+Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is closer than upstream on every format (e.g. Huron 4 vs 49, Philips 4 vs 37); Aperio JPEG 2000 33005 is within 1, 33003 within 12 (chroma upsampling; RMS 0.64).
+
 Accuracy against libjpeg-turbo (via GDAL): ≤1 LSB on RGB and SVS tiles. On 2×2-subsampled YCbCr ≤4 LSB (zune-jpeg's chroma upsampler rounds differently), where upstream's nearest-neighbour chroma reaches 11–59 LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size (`npm run check:size`, gzip): `core.wasm` 73 KB; mono's standalone `/tiff` build 224 KB across all chunks vs 118 KB with upstream (the extra is the lazily loaded, base64-inlined WASM); Pool worker 93 KB (upstream 91 KB); npm tarball 287 KB (upstream 974 KB).
+Size (`npm run check:size`, gzip): `core.wasm` 73 KB, `j2k.wasm` 78 KB (fetched only for JPEG 2000 tiles); mono's standalone `/tiff` build 224 KB across all chunks vs 118 KB with upstream (the extra is the lazily loaded, base64-inlined WASM); Pool worker 93 KB (upstream 91 KB); npm tarball 287 KB (upstream 974 KB).
 
 ## Setup
 
@@ -122,6 +127,7 @@ scripts/make-refs.sh                # libjpeg-turbo references -> fixtures/ref
 | `npm run bench:jpeg` | per-tile JPEG decode, Node/Bun and browsers |
 | `npm run bench:read` | whole-image `readRasters`, port vs upstream |
 | `npm run bench` | read + JPEG benchmarks, Node/Bun and browsers |
+| `node bench/openslide-compare.mjs <slides>` | level-0 centre tile vs OpenSlide (`slidetool`) for port and upstream |
 | `npm run bench:openslide` | per-IFD inventory of real slides (`/Volumes/TB5/openslide` by default) |
 | `npm run check:size` | WASM, worker, tarball and standalone sizes vs upstream |
 
