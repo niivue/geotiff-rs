@@ -1,0 +1,33 @@
+# Checked-in fixtures only: Rust tests, build (both WASM modules), core Mocha
+# suite, then readRasters parity in Chromium, Firefox and WebKit (main thread
+# and Pool). Large upstream fixtures, the SVS, mono and OpenSlide checks stay local.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.93.1
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - run: npm ci
+      - name: Rust tests, build, core suite
+        run: npm test
+      - name: Browsers
+        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Browser parity (main thread and Pool)
+        run: npm run test:browser
