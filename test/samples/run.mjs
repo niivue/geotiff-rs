@@ -23,7 +23,7 @@ const readJson = (name) => JSON.parse(readFileSync(`test/samples/${name}`, 'utf8
 async function locate({ name, file, url, zipped, sha256: want }) {
   if (file) return file;
   const path = `${CACHE}/${name}.tif`;
-  if (existsSync(path)) return path;
+  if (existsSync(path) && (!want || sha256(readFileSync(path)) === want)) return path;
   // One zip member needs only its own byte range, not the whole archive.
   const headers = zipped ? { range: `bytes=${zipped.offset}-${zipped.offset + zipped.length - 1}` } : {};
   const response = await fetch(url, { headers });

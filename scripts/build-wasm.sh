@@ -4,6 +4,7 @@
 # for bundlers, standalone pages, Bun and workers; no import.meta.url.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+rm -f src/wasm/*.wasm.js
 RUSTFLAGS="-C target-feature=+simd128" cargo build --quiet --release --target wasm32-unknown-unknown
 wasm-opt -O3 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
   target/wasm32-unknown-unknown/release/geotiff_wasm.wasm -o target/core.wasm

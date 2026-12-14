@@ -50,10 +50,15 @@ export class BlockedSource extends BaseSource {
     this.source = source;
     this.blockSize = blockSize;
 
+    /** @type {Map<number, number>} active fetch refcounts per blockId */
+    this.pinnedBlockCounts = new Map();
+
     this.blockCache = new QuickLRU({
       maxSize: cacheSize,
       onEviction: (blockId, block) => {
-        this.evictedBlocks.set(blockId, block);
+        if (this.pinnedBlockCounts.has(blockId)) {
+          this.evictedBlocks.set(blockId, block);
+        }
       },
     });
 
@@ -82,7 +87,8 @@ export class BlockedSource extends BaseSource {
     const blockRequests = [];
     const missingBlockIds = [];
     const allBlockIds = [];
-    this.evictedBlocks.clear();
+    /** @type {Set<number>} */
+    const needed = new Set();
 
     for (const { offset, length } of slices) {
       let top = offset + length;
@@ -104,61 +110,93 @@ export class BlockedSource extends BaseSource {
           blockRequests.push(this.blockRequests.get(blockId));
         }
         allBlockIds.push(blockId);
+        needed.add(blockId);
       }
     }
 
-    // allow additional block requests to accumulate
-    await wait();
-    this.fetchBlocks(signal);
-
-    // Gather all of the new requests that this fetch call is contributing to `fetch`.
-    const missingRequests = [];
-    for (const blockId of missingBlockIds) {
-      // The requested missing block could already be in the cache
-      // instead of having its request still be outstanding.
-      if (this.blockRequests.has(blockId)) {
-        missingRequests.push(this.blockRequests.get(blockId));
-      }
+    // Pin only the blocks this fetch needs so onEviction is O(1) and releases on exit.
+    for (const blockId of needed) {
+      this.pinnedBlockCounts.set(blockId, (this.pinnedBlockCounts.get(blockId) || 0) + 1);
     }
-
-    // Actually await all pending requests that are needed for this `fetch`.
-    await Promise.allSettled(blockRequests);
-    await Promise.allSettled(missingRequests);
-
-    // Perform retries if a block was interrupted by a previous signal
-    const abortedBlockRequests = [];
-    const abortedBlockIds = allBlockIds
-      .filter((id) => this.abortedBlockIds.has(id) || !this.blockCache.has(id));
-    abortedBlockIds.forEach((id) => this.blockIdsToFetch.add(id));
-    // start the retry of some blocks if required
-    if (abortedBlockIds.length > 0 && signal && !signal.aborted) {
-      this.fetchBlocks();
-      for (const blockId of abortedBlockIds) {
-        const block = this.blockRequests.get(blockId);
-        if (!block) {
-          throw new Error(`Block ${blockId} is not in the block requests`);
+    try {
+      // Fast path: every block is already cached (skip the macrotask coalescing timer).
+      if (missingBlockIds.length === 0 && blockRequests.length === 0) {
+        if (signal && signal.aborted) {
+          throw new AbortError('Request was aborted');
         }
-        abortedBlockRequests.push(block);
+        const requiredBlocks = new Map();
+        for (const blockId of needed) {
+          // QuickLRU promotion during get() can evict another hit into evictedBlocks.
+          requiredBlocks.set(blockId, this.blockCache.get(blockId) || this.evictedBlocks.get(blockId));
+        }
+        return this.readSliceData(slices, requiredBlocks);
       }
-      await Promise.allSettled(abortedBlockRequests);
+
+      const missingRequests = [];
+      if (missingBlockIds.length > 0) {
+        // allow additional block requests to accumulate
+        await wait();
+        this.fetchBlocks(signal);
+
+        // Gather all of the new requests that this fetch call is contributing to `fetch`.
+        for (const blockId of missingBlockIds) {
+          // The requested missing block could already be in the cache
+          // instead of having its request still be outstanding.
+          if (this.blockRequests.has(blockId)) {
+            missingRequests.push(this.blockRequests.get(blockId));
+          }
+        }
+      }
+
+      // Actually await all pending requests that are needed for this `fetch`.
+      await Promise.allSettled(blockRequests);
+      await Promise.allSettled(missingRequests);
+
+      // Perform retries if a block was interrupted by a previous signal
+      const abortedBlockRequests = [];
+      const abortedBlockIds = allBlockIds
+        .filter((id) => this.abortedBlockIds.has(id) || (!this.blockCache.has(id) && !this.evictedBlocks.has(id)));
+      abortedBlockIds.forEach((id) => this.blockIdsToFetch.add(id));
+      // start the retry of some blocks if required
+      if (abortedBlockIds.length > 0 && signal && !signal.aborted) {
+        this.fetchBlocks();
+        for (const blockId of abortedBlockIds) {
+          const block = this.blockRequests.get(blockId);
+          if (!block) {
+            throw new Error(`Block ${blockId} is not in the block requests`);
+          }
+          abortedBlockRequests.push(block);
+        }
+        await Promise.allSettled(abortedBlockRequests);
+      }
+
+      // throw an  abort error
+      if (signal && signal.aborted) {
+        throw new AbortError('Request was aborted');
+      }
+
+      const blocks = allBlockIds.map((id) => this.blockCache.get(id) || this.evictedBlocks.get(id));
+      const failedBlocks = blocks.filter((i) => !i);
+      if (failedBlocks.length) {
+        throw new AggregateError(failedBlocks, 'Request failed');
+      }
+
+      // create a final Map, with all required blocks for this request to satisfy
+      const requiredBlocks = new Map(zip(allBlockIds, blocks));
+
+      // TODO: satisfy each slice
+      return this.readSliceData(slices, requiredBlocks);
+    } finally {
+      for (const blockId of needed) {
+        const count = (this.pinnedBlockCounts.get(blockId) || 1) - 1;
+        if (count === 0) {
+          this.pinnedBlockCounts.delete(blockId);
+          this.evictedBlocks.delete(blockId);
+        } else {
+          this.pinnedBlockCounts.set(blockId, count);
+        }
+      }
     }
-
-    // throw an  abort error
-    if (signal && signal.aborted) {
-      throw new AbortError('Request was aborted');
-    }
-
-    const blocks = allBlockIds.map((id) => this.blockCache.get(id) || this.evictedBlocks.get(id));
-    const failedBlocks = blocks.filter((i) => !i);
-    if (failedBlocks.length) {
-      throw new AggregateError(failedBlocks, 'Request failed');
-    }
-
-    // create a final Map, with all required blocks for this request to satisfy
-    const requiredBlocks = new Map(zip(allBlockIds, blocks));
-
-    // TODO: satisfy each slice
-    return this.readSliceData(slices, requiredBlocks);
   }
 
   /**

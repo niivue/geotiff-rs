@@ -206,11 +206,12 @@ for (const decoderDefinition of defaultDecoderDefinitions) {
 }
 
 // JPEG 2000: Aperio YCbCr (33003), Aperio RGB/MCT (33005), JPEG2000 (34712).
-// No built-in codec: hosts register one (README "JPEG 2000"). Thrown on the
-// main thread (preferWorker false), so the read rejects with this message.
+// No built-in codec: hosts register one (README "JPEG 2000"). Thrown in both
+// callbacks so pooled reads reject before fetching tile data.
 for (const code of [33003, 33005, 34712]) {
-  addDecoder(code, () => {
+  const missing = () => {
     throw new Error(`JPEG 2000 (TIFF compression ${code}) has no built-in decoder; `
       + `register one with addDecoder(${code}, importFn, decoderParameterFn, false)`);
-  }, undefined, false);
+  };
+  addDecoder(code, missing, missing, false);
 }

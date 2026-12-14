@@ -1,8 +1,6 @@
 #!/bin/bash
-# Runs mono's nv-ext-tile TIFF tests, copied verbatim, against the packed
-# tarball installed under the `geotiff` key, then typechecks them with
-# nv-ext-tile's tsconfig (@niivue/niivue from npm at mono's version: mono's
-# local dist may lack types).
+# Runs mono's nv-ext-tile TIFF tests against the packed tarball installed under
+# `@niivue/geotiff-rs`, then typechecks them with nv-ext-tile's tsconfig.
 # MONO defaults to ~/src/mono.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,20 +8,21 @@ MONO=${MONO:-$HOME/src/mono}
 WORK=$(mktemp -d)
 cd "$ROOT" && TARBALL="$ROOT/$(npm pack --silent | tail -1)"
 trap 'rm -rf "$WORK" "$TARBALL"' EXIT
-mkdir -p "$WORK/src"
-cp "$MONO/packages/nv-ext-tile/src/tiff.ts" "$MONO/packages/nv-ext-tile/src/tiff.test.ts" "$WORK/src/"
+cp -R "$MONO/packages/nv-ext-tile/src" "$WORK/src"
 cp "$MONO/packages/nv-ext-tile/tsconfig.json" "$WORK/"
 cd "$WORK"
 echo '{"name":"consumer","type":"module","private":true}' > package.json
 NIIVUE=$(node -p "require('$MONO/packages/niivue/package.json').version")
-bun add --silent "geotiff@$TARBALL" "@niivue/niivue@$NIIVUE" typescript@~5.8.3 @types/bun vite@^6.3.2 >/dev/null
-name=$(bun -e "console.log(require('geotiff/package.json').name)")
-[ "$name" = "@niivue/geotiff-rs" ] || { echo "geotiff resolved to $name"; exit 1; }
+DCM=$(node -p "require('$MONO/packages/nv-ext-tile/package.json').devDependencies['@niivue/dcm2niix']")
+ZARRITA=$(node -p "require('$MONO/packages/nv-ext-tile/package.json').dependencies['@niivue/zarrita-rs']")
+bun add --silent "@niivue/geotiff-rs@$TARBALL" "@niivue/niivue@$NIIVUE" "@niivue/dcm2niix@$DCM" "@niivue/zarrita-rs@$ZARRITA" typescript@~5.9.3 @types/bun vite@^6.3.2 >/dev/null
+name=$(bun -e "console.log(require('@niivue/geotiff-rs/package.json').name)")
+[ "$name" = "@niivue/geotiff-rs" ] || { echo "@niivue/geotiff-rs resolved to $name"; exit 1; }
 bun test src/tiff.test.ts
 # Pool in Bun (upstream hangs here: Bun rejects its long data: worker URL).
 cat > pool-smoke.mjs <<'JS'
 import { readFileSync } from 'fs';
-import { fromArrayBuffer, Pool } from 'geotiff';
+import { fromArrayBuffer, Pool } from '@niivue/geotiff-rs';
 const b = readFileSync(process.argv[2]);
 const image = await (await fromArrayBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))).getImage(0);
 const pool = new Pool(2);
