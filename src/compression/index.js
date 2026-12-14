@@ -5,20 +5,17 @@
  * @property {function():Promise<typeof BaseDecoder>} importFn
  * @property {function(import("../imagefiledirectory.js").ImageFileDirectory):Promise<BaseDecoderParameters>} decoderParameterFn
  * @property {boolean} preferWorker
- * @property {'core'|'j2k'} [wasmModule] WASM module a built-in decoder needs
+ * @property {'core'} [wasmModule] WASM module a built-in decoder needs
  */
 
 /** @type {Map<number | undefined, RegistryEntry>} */
 const registry = new Map();
 
-/** TIFF compressions decoded by the separate JPEG 2000 WASM module. */
-export const JPEG2000 = [33003, 33005, 34712];
-
 /**
  * WASM module a built-in decoder needs in a Pool worker, or undefined (JS
  * codecs, custom decoders registered with addDecoder).
  * @param {number|undefined} compression
- * @returns {'core'|'j2k'|undefined}
+ * @returns {'core'|undefined}
  */
 export function wasmModuleFor(compression) {
   return registry.get(compression)?.wasmModule;
@@ -140,12 +137,6 @@ const defaultDecoderDefinitions = [
       };
     },
   },
-  // JPEG 2000: Aperio YCbCr (33003), Aperio RGB/MCT (33005), JPEG2000 (34712)
-  {
-    cases: JPEG2000,
-    importFn: () => import('./jp2kwasm.js').then((m) => m.default),
-    wasmModule: 'j2k',
-  },
   // Deflate / Adobe Deflate
   {
     cases: [8, 32946],
@@ -210,6 +201,17 @@ for (const decoderDefinition of defaultDecoderDefinitions) {
   addDecoder(cases, importFn, decoderParameterFn, preferWorker_);
   // Built-ins only: addDecoder keeps upstream's signature, so overrides carry none.
   for (const c of Array.isArray(cases) ? cases : [cases]) {
-    /** @type {RegistryEntry} */ (registry.get(c)).wasmModule = /** @type {'core'|'j2k'|undefined} */ (wasmModule);
+    /** @type {RegistryEntry} */ (registry.get(c)).wasmModule = /** @type {'core'|undefined} */ (wasmModule);
   }
+}
+
+// JPEG 2000: Aperio YCbCr (33003), Aperio RGB/MCT (33005), JPEG2000 (34712).
+// No built-in codec: hosts register one (README "JPEG 2000"). Thrown in both
+// callbacks so pooled reads reject before fetching tile data.
+for (const code of [33003, 33005, 34712]) {
+  const missing = () => {
+    throw new Error(`JPEG 2000 (TIFF compression ${code}) has no built-in decoder; `
+      + `register one with addDecoder(${code}, importFn, decoderParameterFn, false)`);
+  };
+  addDecoder(code, missing, missing, false);
 }

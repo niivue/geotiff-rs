@@ -1,7 +1,7 @@
 {
-  "name": "@niivue/geotiff",
-  "version": "3.1.0",
-  "description": "geotiff.js API with a Rust/WASM decode core, for NiiVue",
+  "name": "@niivue/geotiff-rs",
+  "version": "3.1.0-rc.0",
+  "description": "Read-only port of the geotiff.js 3.1 read API with Rust/WASM decoders (JPEG, LZW, Deflate, PackBits); writer unsupported; JPEG 2000 via a host-registered decoder",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rordenlab/geotiff-rs.git"
@@ -28,8 +28,9 @@
   "scripts": {
     "build": "scripts/build-wasm.sh && rm -rf dist-module && tsc && rollup -c rollup.worker.config.js",
     "pretest": "npm run build",
-    "test": "cargo test --quiet --all-features && mocha test/core.spec.js test/jpegwasm.spec.js test/globals.spec.js test/imagefiledirectory.spec.js test/pool.spec.js test/predictor-byte-order.spec.js",
+    "test": "cargo test --quiet && mocha test/core.spec.js test/jpegwasm.spec.js test/globals.spec.js test/imagefiledirectory.spec.js test/pool.spec.js test/predictor-byte-order.spec.js && bun test/samples/run.mjs gray16 gray16-be",
     "test:package": "npm run build && scripts/consumer-test.sh && scripts/standalone-test.sh",
+    "test:samples": "npm run build && bun test/samples/run.mjs",
     "test:jpeg": "node bench/jpeg-corpus.mjs",
     "bench:jpeg": "node bench/jpeg-bench.mjs && node bench/browser/run.mjs",
     "test:browser": "npm run build && node test/browser/run.mjs",
@@ -67,6 +68,7 @@
     "zstddec": "^0.2.0"
   },
   "devDependencies": {
+    "@niivue/dcm2niix": "1.4.20261105-rc.3",
     "@rollup/plugin-commonjs": "^21.0.1",
     "@rollup/plugin-node-resolve": "^13.1.3",
     "@types/node": "^25.2.0",

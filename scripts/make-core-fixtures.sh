@@ -73,13 +73,12 @@ for f in "$OUT"/*jpeg*.tif; do
   gdal_translate -q -of GTiff -co COMPRESS=NONE -co INTERLEAVE=PIXEL "$f" "$OUT/ref/$(basename "$f")"
 done
 
-# Lossless JPEG 2000 codestreams (OpenJPEG, reversible 5/3 + RCT); the core
-# spec wraps them in TIFFs with compression 33005 / 34712.
+# Lossless JPEG 2000 codestream (OpenJPEG, reversible 5/3 + RCT); the core
+# spec feeds it to registered stub decoders (no built-in JPEG 2000 codec).
 magick "$OUT/rgb.tif" "$TMP/rgb.ppm" && opj_compress -i "$TMP/rgb.ppm" -o "$OUT/rgb.j2k" >/dev/null
-magick "$OUT/gray.tif" "$TMP/gray.pgm" && opj_compress -i "$TMP/gray.pgm" -o "$OUT/gray.j2k" >/dev/null
 
-# rgb.j2k as an Aperio-style JPEG 2000 TIFF (compression 33005, one strip), for
-# the browser test: a minimal little-endian IFD; values longer than 4 bytes after it.
+# rgb.j2k as an Aperio-style JPEG 2000 TIFF (compression 33005, one strip):
+# a minimal little-endian IFD; values longer than 4 bytes after it.
 node -e "
 const fs = require('fs');
 const data = fs.readFileSync('$OUT/rgb.j2k');
@@ -97,6 +96,17 @@ e.forEach(([tag, type, v], i) => {
 data.copy(b, start);
 fs.writeFileSync('$OUT/rgb_j2k.tif', b);
 "
+
+# 16-bit gray JPEG 2000 tiles, as 10x Genomics Xenium stores them (lossless here).
+uv run --quiet --with tifffile --with imagecodecs python - "$OUT" <<'PY'
+import sys
+import tifffile
+out = sys.argv[1]
+# u16.tif holds v * 257, the same in either byte order; v * 251 is not.
+for name, order in (('u16', '<'), ('u16_be', '>')):
+    tifffile.imwrite(f'{out}/{name}_j2k_tiled.tif', tifffile.imread(f'{out}/u16.tif') // 257 * 251, byteorder=order,
+                     tile=(32, 32), compression='jpeg2000', compressionargs={'reversible': True}, metadata=None, software=False)
+PY
 
 # Lossless LERC.
 uv run --quiet --with rasterio python - "$OUT" <<'PY'

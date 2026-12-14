@@ -6,17 +6,14 @@
  * @property {() => number} result_ptr
  * @property {(ptr: number, len: number, ...args: number[]) => number} decode_jpeg
  * @property {(ptr: number, len: number, ...args: number[]) => number} decode_tile
- * @property {(ptr: number, len: number, ...args: number[]) => number} decode_j2k
  */
 
-/** @typedef {'core'|'j2k'} ModuleName */
+/** @typedef {'core'} ModuleName */
 
-// Each module's base64 is its own lazy chunk: `j2k` (JPEG 2000) loads only
-// when a JPEG 2000 tile is decoded. Pool workers are built with empty strings
-// and receive compiled modules from the pool (setCoreModule).
+// Each module's base64 is its own lazy chunk. Pool workers are built with
+// empty strings and receive compiled modules from the pool (setCoreModule).
 const SOURCES = {
   core: () => import('./core.wasm.js'),
-  j2k: () => import('./j2k.wasm.js'),
 };
 
 /** @type {Partial<Record<ModuleName, Promise<WebAssembly.Module>>>} */
@@ -31,9 +28,7 @@ let instances = {};
 export function getCoreModule(name = 'core') {
   compiled[name] ??= SOURCES[name]().then(({ default: base64 }) => {
     if (!base64) {
-      throw new Error(name === 'j2k'
-        ? 'JPEG 2000 decoder not built (GEOTIFF_J2K=0); register one with addDecoder'
-        : 'WASM core missing');
+      throw new Error('WASM core missing');
     }
     const text = atob(base64);
     const gzipped = new Uint8Array(text.length);
@@ -89,7 +84,7 @@ export function checkFrame(codec, frame, { tileWidth, bitsPerSample, planarConfi
  * Copies input into WASM memory, runs a decoder export and copies the result out,
  * so returned data survives later decodes and memory growth.
  * @param {CoreExports} wasm
- * @param {'decode_jpeg'|'decode_tile'|'decode_j2k'} fn
+ * @param {'decode_jpeg'|'decode_tile'} fn
  * @param {Uint8Array} input
  * @param {...number} args extra decoder arguments (e.g. size limits)
  * @returns {{ data: Uint8Array, width: number, height: number, components: number } | number}

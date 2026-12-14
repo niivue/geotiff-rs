@@ -1,0 +1,122 @@
+[
+  {
+    "name": "gray16",
+    "tier": "local",
+    "covers": "16-bit gray, lossless, tiled with partial edges",
+    "file": "test/core/u16_j2k_tiled.tif"
+  },
+  {
+    "name": "gray16-be",
+    "tier": "local",
+    "covers": "the same in a big-endian file",
+    "file": "test/core/u16_be_j2k_tiled.tif"
+  },
+  {
+    "name": "xenium-v3-stack",
+    "tier": "default",
+    "covers": "Xenium 3.0: 11 focal planes, JP2 file per tile, sparse",
+    "url": "https://cf.10xgenomics.com/samples/xenium/3.0.0/Xenium_Prime_MultiCellSeg_Mouse_Ileum_tiny/Xenium_Prime_MultiCellSeg_Mouse_Ileum_tiny_outs.zip",
+    "zipped": { "offset": 7131519, "length": 856778 },
+    "sha256": "4b1c1303375a74297e5c6b6436977ff421c502a996440b03424b00a8c196cf87"
+  },
+  {
+    "name": "xenium-v3-linked",
+    "tier": "default",
+    "covers": "Xenium 3.0: one file of a linked set, raw codestream per tile",
+    "url": "https://cf.10xgenomics.com/samples/xenium/3.0.0/Xenium_Prime_MultiCellSeg_Mouse_Ileum_tiny/Xenium_Prime_MultiCellSeg_Mouse_Ileum_tiny_outs.zip",
+    "zipped": { "offset": 146521, "length": 75895 },
+    "sha256": "478f52912f3d074942cf298d0231c1a8b072386e636dd122210027aebbeb3459"
+  },
+  {
+    "name": "xenium-v2-focus",
+    "tier": "default",
+    "covers": "Xenium 2.0: dense tissue, lossy full resolution",
+    "url": "https://cf.10xgenomics.com/samples/xenium/2.0.0/Xenium_V1_human_Lung_2fov/Xenium_V1_human_Lung_2fov_outs.zip",
+    "zipped": { "offset": 16742331, "length": 17488422 },
+    "sha256": "0b51895d5353ee99d56d2bf070d822cdd846ecd7b9d0a214d8be82dca2c30d76"
+  },
+  {
+    "name": "tifffile-8bit",
+    "tier": "default",
+    "covers": "8-bit gray written by tifffile, 3 pages, 8 levels, lossless",
+    "url": "https://cf.10xgenomics.com/samples/xenium/1.0.1/Xenium_FFPE_Human_Breast_Cancer_Rep1/Xenium_FFPE_Human_Breast_Cancer_Rep1_if_image.ome.tif",
+    "sha256": "c1937d2b70e51bc1f9b65b71dd5807cffe6f3c3e1948d9c596d18bf420975849"
+  },
+  {
+    "name": "xenium-v1-focus",
+    "tier": "large",
+    "covers": "Xenium 1.0: earlier layout, 25640 x 16652",
+    "url": "https://cf.10xgenomics.com/samples/xenium/1.0.2/Xenium_V1_FF_Mouse_Brain_Coronal_Subset_CTX_HP/Xenium_V1_FF_Mouse_Brain_Coronal_Subset_CTX_HP_outs.zip",
+    "zipped": { "offset": 3230652668, "length": 221516646 },
+    "sha256": "f469ff9e9b152d30788d74fd861f0414b07dcc46191ab13b3d196628b632cab6"
+  },
+  {
+    "name": "aperio-jpeg",
+    "tier": "default",
+    "covers": "Aperio JPEG, RGB with component ids 0,1,2",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Aperio/CMU-1.svs",
+    "stream": true
+  },
+  {
+    "name": "aperio-33003",
+    "tier": "default",
+    "covers": "Aperio JPEG 2000, subsampled YCbCr",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Aperio/JP2K-33003-1.svs",
+    "stream": true
+  },
+  {
+    "name": "aperio-33005",
+    "tier": "default",
+    "covers": "Aperio JPEG 2000, RGB",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Aperio/CMU-1-JP2K-33005.svs",
+    "stream": true
+  },
+  {
+    "name": "generic-jpeg",
+    "tier": "default",
+    "covers": "generic pyramidal TIFF, JPEG",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Generic-TIFF/CMU-1.tiff",
+    "stream": true,
+    "tolerance": 4
+  },
+  {
+    "name": "huron-jpeg",
+    "tier": "default",
+    "covers": "Huron JPEG",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Huron/Huron-1.tif",
+    "stream": true,
+    "tolerance": 4
+  },
+  {
+    "name": "philips-jpeg",
+    "tier": "default",
+    "covers": "Philips JPEG, sparse tiles",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Philips-TIFF/Philips-4.tiff",
+    "stream": true,
+    "tolerance": 4
+  },
+  {
+    "name": "leica-jpeg",
+    "tier": "default",
+    "covers": "Leica SCN JPEG",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Leica/Leica-1.scn",
+    "stream": true,
+    "tolerance": 4
+  },
+  {
+    "name": "ventana-jpeg",
+    "tier": "default",
+    "covers": "Ventana BIF JPEG, 1024 x 1024 tiles",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Ventana/Ventana-1.bif",
+    "stream": true,
+    "tolerance": 4
+  },
+  {
+    "name": "argos-jpeg",
+    "tier": "default",
+    "covers": "Argos JPEG",
+    "url": "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/cfff0272e4e7cdbc324863f15f55edd8a848acfb/openslide/Argos/Argos-1.avs",
+    "stream": true,
+    "tolerance": 4
+  }
+]

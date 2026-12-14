@@ -2,24 +2,25 @@
 
 ## Goal
 
-`@niivue/geotiff`: geotiff.js v3.1.0 with a Rust/WASM decode core, a drop-in for `geotiff` in `mono/packages/nv-ext-tile` with zero consumer source changes. Priority: speed > compatibility > size. Measure first. A null result is valid.
+`@niivue/geotiff-rs`: geotiff.js v3.1.0 read API with a Rust/WASM decode core, a drop-in for `geotiff` in `mono/packages/nv-ext-tile` with zero consumer source changes. Read-only (writer unsupported); no built-in JPEG 2000. Priority: speed > compatibility > size. Measure first. A null result is valid.
 
 ## Status
 
 `plan-rust.md` is the source of truth: milestones §6, owner decisions §8, execution record §9 (append commands and results). Audit history: `audit_response.md`.
 
 - Done: M0–M8. JPEG (zune-jpeg), LZW (weezl), Deflate (miniz_oxide), PackBits in Rust, predictors fused, output capped at tile size; typed-array `_readRaster` fast path. readRasters 4–14× vs upstream; browsers 5–14× on WSI.
-- Two WASM modules, gzip+base64-inlined (inflated with DecompressionStream), loaded by `src/wasm/index.js`: `core` (73 KB gz) and `j2k` (hayro-jpeg2000, 78 KB gz, lazy on first Aperio 33003/33005/34712 tile). `GEOTIFF_J2K=0` omits j2k; a host's `addDecoder` then needs `preferWorker=false` (Pool workers don't see registrations). Pool posts each compiled module on first need.
+- One WASM module, `core` (73 KB gz), gzip+base64-inlined (inflated with DecompressionStream), loaded by `src/wasm/index.js`; Pool posts it on first need.
+- JPEG 2000 (33003/33005/34712): no codec (owner decision 2026-11-09; hayro-jpeg2000 module removed, restorable from dbde6c8). Built-in entries throw a register-a-decoder error; hosts `addDecoder(..., false)` a decoder returning final interleaved RGB (README "JPEG 2000"). dcm2niix `output: 'samples'` fits: 33003 within 1 of OpenSlide.
 - M4 closed: 27 TIFF-based OpenSlide slides, 245 IFDs, all vendors decode, 0 JS fallbacks (`npm run bench:openslide`; reference `bench/openslide-compare.mjs` with OpenSlide `slidetool`). Larger samples not downloaded were skipped. New folders on `/Volumes/TB5/openslide` need the Finder no-preview settings.
 - Size (gz, standalone): JPEG page ~105 KB vs upstream ~33 KB (inlined core 74 KB); worker 64 KB (upstream 91). Next port ideas: `plan-rust.md` §9 "Residual optimizations" and the whole-port audit record.
-- M9 publish (3.1.0) only with explicit owner approval.
+- M9 publish: `3.1.0-rc.0` on npm since 2026-11-10; owner publishes (`npm publish --access public --tag next`).
 - Logs: upstream opportunities `~/src/geotiff.js/plan-optimize.md`; NiiVue consumer follow-ups (transparent missing tiles, vendor tile placement) in `~/src/mono/scratch/plan-tile.md` § "Deferred: TIFF via @niivue/geotiff".
 
 ## Hard rules
 
 - Never edit the `~/src/mono` working tree (other branch, uncommitted work). Use `scripts/consumer-test.sh`, `scripts/standalone-test.sh`, `scripts/mono-acceptance.sh` (temp dirs / isolated worktree).
 - Never publish, push, or open PRs without explicit approval.
-- Keep upstream files in `src/` and `test/` diff-minimal so `git diff vA..vB -- src test` applies. New code in new files (`src/compression/{jpegwasm,jp2kwasm,wasmcodec}.js`, `src/wasm/`, `rust/`).
+- Keep upstream files in `src/` and `test/` diff-minimal so `git diff vA..vB -- src test` applies. New code in new files (`src/compression/{jpegwasm,wasmcodec}.js`, `src/wasm/`, `rust/`).
 - Raw C ABI (`alloc`/`dealloc`/`result_ptr`/`decode_*`), not wasm-bindgen.
 - WASM stays inlined (gzip+base64, generated `src/wasm/*.wasm.js`); mono's standalone checker rejects `import.meta.url`.
 - Rebuild with `npm run build` (`scripts/build-wasm.sh`). Don't hand-run cargo for the WASM.
@@ -27,7 +28,8 @@
 
 ## Checks
 
-- `npm test`: `cargo test --all-features` (9) + core Mocha (125), checked-in `test/core` only.
+- `npm test`: `cargo test` (7) + core Mocha (142) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
+- `npm run test:samples`: public Xenium (downloads ~80 MB once) and OpenSlide (streamed) images vs tifffile (`test/samples`; weekly in CI).
 - `npm run test:full` (249; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
 - `npm run bench`, `bench:read`, `bench:jpeg`, `bench:openslide`, `node bench/openslide-compare.mjs <slides>`, `check:size`.
 - Codec regressions go in `test/core` via `scripts/make-core-fixtures.sh` (47×59 prime), not `test/data`.
@@ -44,7 +46,7 @@
 ## Deliberate upstream divergences (upstream PR candidates)
 
 - `geotiffimage.js` `_readRaster` typed-array fast path; YCbCr skip for compression 7.
-- `compression/index.js`: strip `tileHeight` = min(RowsPerStrip, ImageLength); LZW/Deflate/PackBits → `wasmcodec.js` (upstream `lzw.js`/`deflate.js`/`packbits.js` deleted: port syncs to `rust/src/codecs.rs`); JPEG and JPEG 2000 entries.
+- `compression/index.js`: strip `tileHeight` = min(RowsPerStrip, ImageLength); LZW/Deflate/PackBits → `wasmcodec.js` (upstream `lzw.js`/`deflate.js`/`packbits.js` deleted: port syncs to `rust/src/codecs.rs`); JPEG entry; JPEG 2000 entries that throw until a host registers a decoder.
 - PR #543 applied (predictor 2 big-endian); predictor 3 rebuilds words in file byte order. Rust follows both.
 - `rgb.ts` gray scaling `255/(2^bits-1)`; `geotiff.js` re-exports `RemoteSourceOptions`/`BlockedSourceOptions`.
 

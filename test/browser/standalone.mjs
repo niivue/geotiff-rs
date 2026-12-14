@@ -12,15 +12,25 @@ import serveStatic from 'serve-static';
 import { fromArrayBuffer } from '../../dist-module/geotiff.js';
 
 const root = resolve(import.meta.dirname, '../..');
-const standalone = join(resolve(process.argv[2]), 'dist/standalone');
+const workDir = resolve(process.argv[2]);
+const standalone = join(workDir, 'dist/standalone');
+const niivueDist = join(workDir, 'node_modules/@niivue/niivue/dist');
 const svs = 'fixtures/CMU-1-Small-Region.svs';
 const BASE = '/a/b/tiff/'; // nested deployment path
 
 const serveBuild = serveStatic(standalone);
+const serveNiivue = serveStatic(niivueDist);
 const serveRoot = serveStatic(root); // serve-static answers Range with 206
 const server = http.createServer((req, res) => {
-  if (req.url === '/') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html>'); return; }
-  if (req.url.startsWith(BASE)) {
+  if (req.url === '/') {
+    res.setHeader('content-type', 'text/html');
+    res.end('<!doctype html><script type="importmap">{"imports":{"@niivue/niivue":"/niivue/standalone/niivue.js"}}</script>');
+    return;
+  }
+  if (req.url.startsWith('/niivue/')) {
+    req.url = req.url.slice('/niivue'.length);
+    serveNiivue(req, res, finalhandler(req, res));
+  } else if (req.url.startsWith(BASE)) {
     req.url = req.url.slice(BASE.length - 1);
     serveBuild(req, res, finalhandler(req, res));
   } else {

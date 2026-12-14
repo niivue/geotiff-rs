@@ -2,7 +2,6 @@
 node_modules
 dist-module
 src/wasm/core.wasm.js
-src/wasm/j2k.wasm.js
 *.tgz
 
 # Rust (Cargo.lock stays tracked for reproducible WASM builds)
@@ -21,6 +20,7 @@ pkg/
 .upstream
 fixtures/*.svs
 fixtures/ref
+fixtures/samples
 
 # Local scratch: plans, notes, throwaway files. Never checked in.
 audit_*.md

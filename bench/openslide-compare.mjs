@@ -60,7 +60,11 @@ for (const path of process.argv.slice(2)) {
   const missing = alpha.filter((a) => a === 0).length;
   const window_ = [x0, y0, x0 + w, y0 + h];
   const row = [`${path.split('/').slice(-2).join('/')} tile ${x0},${y0} ${w}x${h} c=${image.fileDirectory.getValue('Compression')}`];
-  row.push(`port ${stats(await image.readRGB({ window: window_, interleave: true }), ref, alpha)}`);
+  try {
+    row.push(`port ${stats(await image.readRGB({ window: window_, interleave: true }), ref, alpha)}`);
+  } catch (e) {
+    row.push(`port ERROR ${e.message.slice(0, 50)}`);
+  }
   try {
     const up = await level0(upstream, path);
     row.push(`upstream ${stats(await up.readRGB({ window: window_, interleave: true }), ref, alpha)}`);

@@ -14,8 +14,6 @@ cd "$ROOT"
 row "artifact" "raw" "gzip"
 row "core.wasm" "$(wc -c < target/core.wasm | tr -d ' ')" "$(gz target/core.wasm)"
 row "core.wasm.js (inlined, gzip+base64)" "$(wc -c < src/wasm/core.wasm.js | tr -d ' ')" "$(gz src/wasm/core.wasm.js)"
-row "j2k.wasm" "$(wc -c < target/j2k.wasm | tr -d ' ')" "$(gz target/j2k.wasm)"
-row "j2k.wasm.js (inlined, gzip+base64)" "$(wc -c < src/wasm/j2k.wasm.js | tr -d ' ')" "$(gz src/wasm/j2k.wasm.js)"
 row "worker bundle (port)" "$(wc -c < dist-module/worker/create.js | tr -d ' ')" "$(gz dist-module/worker/create.js)"
 row "worker bundle (upstream)" "$(wc -c < .upstream/dist-module/worker/create.js | tr -d ' ')" "$(gz .upstream/dist-module/worker/create.js)"
 PORT_TGZ="$WORK/$(npm pack --silent --pack-destination "$WORK" | tail -1)"
@@ -26,14 +24,14 @@ row "npm tarball (upstream)" "$(wc -c < "$UP_TGZ" | tr -d ' ')" "-"
 # Standalone /tiff: entry closure (loaded at import) vs lazy chunks (codecs).
 for which in port upstream; do
   dir="$WORK/$which"
-  mkdir -p "$dir/src"
-  cp "$MONO/packages/nv-ext-tile/src/tiff.ts" "$dir/src/"
+  mkdir -p "$dir"
+  cp -R "$MONO/packages/nv-ext-tile/src" "$dir/src"
   tgz=$([ $which = port ] && echo "$PORT_TGZ" || echo "$UP_TGZ")
   (cd "$dir" && echo '{"name":"s","type":"module","private":true}' > package.json \
-    && bun add --silent "geotiff@$tgz" vite@6 >/dev/null \
+    && bun add --silent "@niivue/geotiff-rs@$tgz" vite@6 >/dev/null \
     && printf '%s\n' "export default { build: { outDir: 'out', target: 'es2022', minify: 'esbuild'," \
       "lib: { entry: { tiff: 'src/tiff.ts' }, formats: ['es'] }," \
-      "rollupOptions: { external: ['@niivue/niivue'], output: { chunkFileNames: 'chunks/[name]-[hash].js' } } } }" > vite.config.mjs \
+      "rollupOptions: { external: ['@niivue/niivue', '@niivue/dcm2niix'], output: { chunkFileNames: 'chunks/[name]-[hash].js' } } } }" > vite.config.mjs \
     && bunx --bun vite build --logLevel error)
   total=0; totalgz=0
   for f in $(find "$dir/out" -name '*.js'); do

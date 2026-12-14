@@ -1,0 +1,28 @@
+# Reads of public images against tifffile's results. Weekly, not per commit: it
+# downloads about 80 MB from 10x Genomics and streams tiles from Hugging Face,
+# whose outages are not ours.
+name: Samples
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+jobs:
+  samples:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.93.1
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - run: npm ci
+      - run: npm run test:samples

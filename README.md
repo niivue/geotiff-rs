@@ -1,11 +1,15 @@
-# @niivue/geotiff
+# @niivue/geotiff-rs
 
-[geotiff.js](https://github.com/geotiffjs/geotiff.js) v3.1.0 with a Rust/WASM decode core, for NiiVue.
+The [geotiff.js](https://github.com/geotiffjs/geotiff.js) v3.1.0 **read** API with Rust/WASM decoders (JPEG, LZW, Deflate, PackBits), for NiiVue's `@niivue/nv-ext-tile`.
 
-A drop-in for `geotiff` in NiiVue's `nv-ext-tile` only, not a general drop-in. Scope is NiiVue's TIFF/SVS read path. Not yet published (3.1.0 pending owner approval).
+Not a general drop-in for `geotiff`:
+
+- **Read-only.** The writer (`writeArrayBuffer`) is inherited from upstream and still exported, but unsupported and untested here. Do not use it.
+- **No built-in JPEG 2000.** Aperio 33003/33005 and TIFF 34712 tiles need a decoder registered by the host (see [JPEG 2000](#jpeg-2000)); upstream cannot read them at all.
+- Scope is NiiVue's TIFF/SVS read path; see [Compatibility limits](#compatibility-limits).
 
 ```json
-"dependencies": { "geotiff": "npm:@niivue/geotiff@^3.1.0" }
+"dependencies": { "geotiff": "npm:@niivue/geotiff-rs@3.1.0-rc.0" }
 ```
 
 ## Differences from upstream
@@ -19,7 +23,7 @@ A drop-in for `geotiff` in NiiVue's `nv-ext-tile` only, not a general drop-in. S
 - Re-exports `RemoteSourceOptions` / `BlockedSourceOptions` (geotiff 3.0.x had them; 3.1.0 dropped them).
 - Predictors honour big-endian files: predictor 2 via upstream PR #543 (applied), predictor 3 rebuilds words in file byte order (upstream bug).
 - Deflate verifies Adler-32 on complete streams (as pako); a stream cut off at the tile-size cap is kept unverified.
-- The writer is still present but is unsupported and out of scope.
+- JPEG 2000 compressions (33003, 33005, 34712) are registered with a decoder that throws until the host registers its own: `JPEG 2000 (TIFF compression 33003) has no built-in decoder; register one with addDecoder(33003, importFn, decoderParameterFn, false)`. Upstream throws `Unknown compression method identifier`.
 
 ## Compatibility limits
 
@@ -27,10 +31,11 @@ A NiiVue drop-in, not a general one. Supported: the TIFF/SVS read path used by
 `@niivue/nv-ext-tile` (pyramids, tiles, windows, `readRGB`/`readRasters`, Pool,
 abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 
-- Old-style JPEG (6). (Aperio JPEG 2000 33003/33005 is supported, unlike upstream.)
+- Old-style JPEG (6).
+- JPEG 2000 without a host-registered decoder (below).
 - 12-bit and lossless JPEG throw (upstream's JS decoder handled 12-bit).
 - NDPI pyramids are single-JPEG strips, not tiles; nv-ext-tile rejects them.
-- The writer (`writeArrayBuffer`) still ships, untested and unsupported.
+- The writer (`writeArrayBuffer`): still exported, untested and unsupported.
 - Pool works in browsers, Node and Bun (upstream hangs in Bun).
 - Missing tiles (TileByteCounts 0, e.g. Philips sparse slides) read as zeros (black); OpenSlide shows them transparent.
 - Vendor tile placement (Ventana BIF joints, Trestle overlaps, Leica SCN offsets, NDPI virtual tiles) is consumer logic; raw tiles decode.
@@ -44,12 +49,41 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 | 7 | JPEG | Rust (zune-jpeg); upstream JS fallback for CMYK/YCCK; 12-bit/lossless throw |
 | 8, 32946 | Deflate | Rust (miniz_oxide), predictor fused |
 | 32773 | PackBits | Rust, predictor fused |
-| 33003, 33005, 34712 | JPEG 2000 (Aperio YCbCr / RGB, TIFF) | Rust (hayro-jpeg2000), separate WASM module loaded on the first JPEG 2000 tile; omit with `GEOTIFF_J2K=0` and register your own via `addDecoder(…, preferWorker = false)` (registrations do not reach the default Pool workers) |
+| 33003, 33005, 34712 | JPEG 2000 (Aperio YCbCr / RGB, TIFF) | none built in: host registers one (below) |
 | 34887 | LERC | upstream JS |
 | 50000 | ZSTD | upstream JS |
 | 50001 | WebP | upstream JS (browser native) |
 
-Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type, little-endian samples through typed-array views (one `set()` per row for whole pixels) instead of a `DataView` call per sample.
+Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type, little-endian samples (chunky and planar) through typed-array views instead of a `DataView` call per sample. `getTileOrStrip` loads offsets and byte counts in parallel, and `BlockedSource` serves cached reads without waiting on its coalescing timer.
+
+## JPEG 2000
+
+No JPEG 2000 codec ships. Register one with geotiff's `addDecoder` before reading:
+
+```js
+import { addDecoder, BaseDecoder } from 'geotiff'; // npm:@niivue/geotiff-rs
+
+class Jpeg2000Decoder extends BaseDecoder {
+  async decodeBlock(buffer) {
+    // buffer: the tile's JPEG 2000 codestream or JP2 file (ArrayBuffer), as stored in the TIFF.
+    // return: ArrayBuffer of interleaved samples at the TIFF's BitsPerSample (8 or 16),
+    // tileWidth x tileHeight x SamplesPerPixel (RGB 3, gray 1) for the full tile;
+    // geotiff crops edge tiles. 16-bit gray must not be reduced to 8 bits.
+  }
+}
+addDecoder([33003, 33005, 34712], async () => Jpeg2000Decoder, undefined, false);
+```
+
+`decodeBlock` returns **final RGB** (or gray). geotiff-rs applies no colour conversion afterwards: Aperio files tag these tiles `Photometric = RGB`, and `readRGB` also skips `fromYCbCr` for these compressions if a file says YCbCr. The decoder owns all colour work:
+
+- **33003** (Aperio YCbCr): 3 components, Cb and Cr at half width (dx 2, dy 1), no MCT. The decoder upsamples chroma and converts YCbCr to RGB (BT.601 full range, OpenSlide's tables; OpenSlide repeats each chroma sample).
+- **33005** (Aperio RGB): 3 full-size components with MCT; the decoder's inverse MCT yields RGB.
+- **34712**: plain JPEG 2000, 1 or 3 components. 10x Genomics Xenium images are 16-bit gray (8-bit in some companion images), a raw codestream or a JP2 file per tile.
+- **Byte order**: a codestream has none, but geotiff reads 16-bit results in the TIFF's. When `this.parameters.littleEndian` is false, swap the two bytes of each sample before returning.
+
+dcm2niix's `createFrameDecoder().decode(bytes, { output: 'samples' })` already returns this shape for both Aperio codes (it detects the subsampled chroma). Registered as above, a 300×300 level-0 `readRGB` window vs OpenSlide `slidetool`: `JP2K-33003-1.svs` max 1 (RMS 0.01), `CMU-1-JP2K-33005.svs` exact.
+
+Pass `preferWorker = false`: registrations do not reach the default Pool workers, so the decoder runs on the calling thread (use its own workers if needed).
 
 ## Read benchmark
 
@@ -57,15 +91,19 @@ Rust codecs cap output at the tile's byte size (decompression bombs allocate one
 
 | file (codec) | Node upstream | Node port | Bun upstream | Bun port |
 |---|---|---|---|---|
-| stripped.tiff (none, 15×u16) | 30.6 | 2.7 | 6.8 | 2.3 |
-| float32.tiff (none) | 34.9 | 2.4 | 19.9 | 2.0 |
-| packbits.tiff | 48.6 | 3.7 | 47.2 | 3.6 |
-| lzw.tiff | 142.6 | 26.3 | 136.5 | 24.1 |
-| lzw_predictor.tiff | 142.2 | 26.8 | 128.6 | 24.4 |
-| deflate.tiff | 77.8 | 18.7 | 56.7 | 18.7 |
-| deflate_predictor_tiled.tiff | 76.5 | 19.2 | 58.5 | 20.0 |
-| float32zstd.tiff (zstd, JS) | 47.6 | 15.2 | 51.5 | 14.6 |
-| CMU-1-Small-Region.svs (JPEG) | 384.3 | 30.2 | 230.5 | 29.9 |
+| stripped.tiff (none, 15×u16) | 32.3 | 1.8 | 7.5 | 1.3 |
+| float32.tiff (none) | 36.4 | 1.8 | 20.2 | 1.0 |
+| interleave.tiff (none, planar) | 30.5 | 4.3 | 7.0 | 3.9 |
+| packbits.tiff | 52.5 | 3.0 | 44.3 | 3.0 |
+| lzw.tiff | 152.8 | 24.3 | 138.2 | 27.1 |
+| lzw_predictor.tiff | 148.1 | 24.4 | 131.9 | 26.1 |
+| tiledplanarlzw.tiff (LZW, planar) | 154.6 | 38.4 | 121.9 | 35.5 |
+| deflate.tiff | 79.8 | 19.2 | 54.1 | 19.3 |
+| deflate_predictor_tiled.tiff | 78.4 | 20.7 | 56.4 | 20.5 |
+| float32zstd.tiff (zstd, JS) | 49.5 | 15.2 | 50.4 | 15.7 |
+| CMU-1-Small-Region.svs (JPEG) | 393.9 | 30.4 | 246.5 | 28.0 |
+
+Through `BlockedSource`, 130 cached single-tile `readRGB` calls on `CMU-1-Small-Region.svs` drop from 185 ms to 28.6 ms (6.5×), and cold whole-image Range fetches drop from 18 to 1.
 
 ## JPEG benchmark
 
@@ -73,23 +111,23 @@ Isolated per-tile decode of 130 tiles from `CMU-1-Small-Region.svs` (240×240), 
 
 | Runtime | upstream jpeg.js | port (Rust) |
 |---|---|---|
-| Node 26.13 | 1.47 | 0.22 |
-| Bun 1.3.13 | 1.08 | 0.21 |
+| Node 26.13 | 1.89 | 0.23 |
+| Bun 1.4.0 | 1.21 | 0.20 |
 | Chromium 156 main / worker | 1.79 / 1.73 | 0.20 / 0.21 |
 | Firefox 157 main / worker | 1.98 / 1.95 | 0.23 / 0.23 |
 | WebKit 27.2 main / worker | 1.10 / 1.10 | 0.21 / 0.20 |
 
-End to end, `readRGB` of the full 2220×2967 level: Node 370 → 181 ms (2.0×), Bun 173 → 62 ms (2.8×). The remaining time is mostly upstream's JS window assembly.
+End to end, `readRGB` of the full 2220×2967 level: Node 398 → 30.0 ms (13.3×), Bun 189 → 28.4 ms (6.7×).
 
 Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox / WebKit: SVS 397 → 29 / 302 → 35 / 240 → 30; LZW 132 → 26 / 129 → 42 / 112 → 28; Deflate 77 → 19 / 61 → 33 / 28 → 20. `DecompressionStream` was slower than the Rust Deflate in all three, even with every block in flight.
 
 Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engine, and WebKit decoded it with wrong colours, so it was removed. The harness remains in `bench/browser`.
 
-Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is closer than upstream on every format (e.g. Huron 4 vs 49, Philips 4 vs 37); Aperio JPEG 2000 33005 is within 1, 33003 within 12 (chroma upsampling; RMS 0.64).
+Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is closer than upstream on every format (e.g. Huron 4 vs 49, Philips 4 vs 37).
 
 Accuracy against libjpeg-turbo (via GDAL): ≤1 LSB on RGB and SVS tiles. On 2×2-subsampled YCbCr ≤4 LSB (zune-jpeg's chroma upsampler rounds differently), where upstream's nearest-neighbour chroma reaches 11–59 LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size (`npm run check:size`, gzip): inlined `core` 74 KB (raw `.wasm` 73 KB), `j2k` 79 KB (fetched only for JPEG 2000 tiles). A page opening a JPEG slide fetches about 105 KB vs 33 KB with upstream; all standalone `/tiff` chunks 244 KB vs 118 KB; Pool worker 64 KB (upstream 91 KB); npm tarball 312 KB (upstream 974 KB).
+Size (`npm run check:size`, gzip): inlined `core` 75 KB (raw `.wasm` 74 KB). All standalone `/tiff` chunks 183 KB vs 134 KB with upstream; Pool worker 64 KB (upstream 91 KB); npm tarball 236 KB (upstream 974 KB).
 
 ## Setup
 
@@ -100,7 +138,7 @@ Size (`npm run check:size`, gzip): inlined `core` 74 KB (raw `.wasm` 73 KB), `j2
 - Playwright browsers: `npx playwright install chromium firefox webkit`
 - Pinned upstream for comparisons: clone geotiff.js at `v3.1.0` into `.upstream`, then `npm ci && npm run build` there.
 
-Core fixtures (`test/core`, ~65 files incl. JPEG references, ~0.5 MB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; big-endian predictor and deferred-array files; CMYK JPEG (JS fallback); JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image) with libjpeg-turbo references; lossless JPEG 2000 codestreams and a 33005 TIFF. Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, OpenJPEG `opj_compress`, uv).
+Core fixtures (`test/core`, ~65 files incl. JPEG references, ~0.5 MB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; big-endian predictor and deferred-array files; CMYK JPEG (JS fallback); JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image) with libjpeg-turbo references; a lossless JPEG 2000 codestream and a 33005 TIFF (fed to stub decoders); a 16-bit gray 34712 TIFF in both byte orders (decoded by dcm2niix). Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, OpenJPEG `opj_compress`, uv).
 
 Large fixtures for `test:full` and benchmarks (gitignored, ~380 MB):
 
@@ -113,16 +151,25 @@ scripts/make-refs.sh                # libjpeg-turbo references -> fixtures/ref
 (cd test/data && shasum -a 256 -c ../../bench/fixtures.sha256)
 ```
 
+## Public samples
+
+`npm run test:samples` downloads public images once (about 80 MB, to `fixtures/samples`, gitignored), verifies their SHA-256, and compares every page and pyramid level with tifffile's result: lossless levels exactly, lossy ones within 1 at 64 points. It also streams one tile from each of nine whole-slide images by HTTP Range, within 1, or 4 where JPEG chroma is subsampled. It needs no Python. CI runs it weekly and on demand (`samples.yml`), not per commit, so that an outage elsewhere does not fail a change. `bun test/samples/run.mjs --all` adds a 220 MB image.
+
+They cover JPEG 2000: 10x Genomics [Xenium](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/resources/xenium-example-data) images of three software versions (16-bit gray, focal stacks, JP2 and raw codestream tiles) and an 8-bit one written by tifffile. The streamed slides are [OpenSlide test data](https://openslide.cs.cmu.edu/download/openslide-testdata/) (Aperio JPEG and JPEG 2000, generic TIFF, Huron, Philips, Leica, Ventana, Argos), from NiiVue's Hugging Face mirror at a pinned commit. dcm2niix (a development dependency) is the registered decoder.
+
+To add one, describe it in `test/samples/samples.json` (a file inside a zip needs only its byte range; `"stream": true` reads one tile of a large slide), then regenerate `expected.json` as `test/samples/reference.py` explains.
+
 ## Commands
 
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test --all-features` (both WASM modules), core Mocha suite on checked-in fixtures only (9 Rust + 125 Mocha) |
-| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (249) |
-| `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 147 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm run test:samples` | public images that show edge cases, against tifffile (below) |
+| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (272) |
+| `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
-| `npm run test:browser` | `readRasters` (JPEG, JPEG 2000, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
+| `npm run test:browser` | `readRasters` (JPEG, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
 | `npm run test:jpeg` | JPEG corpus vs libjpeg-turbo references and upstream |
 | `npm run bench:jpeg` | per-tile JPEG decode, Node/Bun and browsers |
 | `npm run bench:read` | whole-image `readRasters`, port vs upstream |
@@ -144,8 +191,8 @@ Review the patch before applying it. Port decoder changes to `rust/`, rerun ever
 
 ## Versioning
 
-`major.minor` mirrors upstream. The patch number is ours: each port fix or upstream patch sync takes the next one. `UPSTREAM` records the upstream tag and commit.
+`major.minor` mirrors the upstream geotiff.js release ported (3.1). The patch number is ours: each port fix or upstream patch sync takes the next one. Prereleases: `3.1.0-rc.N` on the `next` tag. `UPSTREAM` records the upstream tag and commit.
 
 ## License
 
-MIT (`LICENSE`), including the upstream geotiff.js notice (© 2015 EOX IT Services GmbH). Bundled Rust crates (zune-jpeg, weezl, miniz_oxide, hayro-jpeg2000) are MIT-compatible; notices in `LICENSE`.
+MIT (`LICENSE`), including the upstream geotiff.js notice (© 2015 EOX IT Services GmbH). Bundled Rust crates (zune-jpeg, weezl, miniz_oxide) are MIT-compatible; notices in `LICENSE`.

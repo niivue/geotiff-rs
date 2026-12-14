@@ -33,16 +33,27 @@ for (const [name, type] of [['chromium', chromium], ['firefox', firefox], ['webk
       page.on('worker', () => workers++);
       const url = mode === 'url' ? `${origin}${BASE}index.html?url=${encodeURIComponent(`/data/${basename(slide)}`)}` : `${origin}${BASE}index.html?url=`;
       await page.goto(url);
-      if (mode === 'file') await page.setInputFiles('#file', slide);
+      if (mode === 'file') await page.setInputFiles((await page.$('#files')) ? '#files' : '#file', slide);
+      const readText = () => page.evaluate(() => ({
+        hud: document.getElementById('hud')?.textContent || '',
+        st: document.getElementById('status')?.textContent || '',
+      }));
       let text = '';
       try {
-        await page.waitForFunction(() => /\d+ levels, [1-9]\d* tiles/.test(document.getElementById('status').textContent), null, { timeout: 60000 });
+        await page.waitForFunction(() => {
+          const hud = document.getElementById('hud')?.textContent || '';
+          const st = document.getElementById('status')?.textContent || '';
+          return (/\d+ levels/.test(hud) && /[1-9]\d*\/\d+ done/.test(hud))
+            || /\d+ levels, [1-9]\d* tiles/.test(st);
+        }, null, { timeout: 60000 });
         await page.waitForTimeout(1500); // let visible tiles finish
-        text = await page.textContent('#status');
+        const { hud, st } = await readText();
+        text = hud ? hud.replace(/\s+/g, ' ').trim() : st;
       } catch {
-        text = `TIMEOUT: ${await page.textContent('#status')}`;
+        const { hud, st } = await readText();
+        text = `TIMEOUT: ${st} | ${hud}`;
       }
-      const ok = !text.startsWith('TIMEOUT') && / 0 failed/.test(text) && problems.length === 0;
+      const ok = !text.startsWith('TIMEOUT') && (/\bfailures 0\b/.test(text) || / 0 failed/.test(text)) && problems.length === 0;
       failed ||= !ok;
       console.log(`${name} ${mode} ${basename(slide)}: ${ok ? 'ok' : 'FAIL'} | ${text} | workers ${workers}${problems.length ? ` | ${problems.slice(0, 3).join('; ')}` : ''}`);
       await page.close();
