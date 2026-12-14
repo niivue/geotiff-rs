@@ -97,6 +97,17 @@ data.copy(b, start);
 fs.writeFileSync('$OUT/rgb_j2k.tif', b);
 "
 
+# 16-bit gray JPEG 2000 tiles, as 10x Genomics Xenium stores them (lossless here).
+uv run --quiet --with tifffile --with imagecodecs python - "$OUT" <<'PY'
+import sys
+import tifffile
+out = sys.argv[1]
+# u16.tif holds v * 257, the same in either byte order; v * 251 is not.
+for name, order in (('u16', '<'), ('u16_be', '>')):
+    tifffile.imwrite(f'{out}/{name}_j2k_tiled.tif', tifffile.imread(f'{out}/u16.tif') // 257 * 251, byteorder=order,
+                     tile=(32, 32), compression='jpeg2000', compressionargs={'reversible': True}, metadata=None, software=False)
+PY
+
 # Lossless LERC.
 uv run --quiet --with rasterio python - "$OUT" <<'PY'
 import sys

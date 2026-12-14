@@ -65,9 +65,10 @@ import { addDecoder, BaseDecoder } from 'geotiff'; // npm:@niivue/geotiff-rs
 
 class Jpeg2000Decoder extends BaseDecoder {
   async decodeBlock(buffer) {
-    // buffer: the tile's raw JPEG 2000 codestream (ArrayBuffer), as stored in the TIFF.
-    // return: ArrayBuffer of interleaved 8-bit samples, tileWidth x tileHeight x
-    // SamplesPerPixel (RGB 3, gray 1) for the full tile; geotiff crops edge tiles.
+    // buffer: the tile's JPEG 2000 codestream or JP2 file (ArrayBuffer), as stored in the TIFF.
+    // return: ArrayBuffer of interleaved samples at the TIFF's BitsPerSample (8 or 16),
+    // tileWidth x tileHeight x SamplesPerPixel (RGB 3, gray 1) for the full tile;
+    // geotiff crops edge tiles. 16-bit gray must not be reduced to 8 bits.
   }
 }
 addDecoder([33003, 33005, 34712], async () => Jpeg2000Decoder, undefined, false);
@@ -77,7 +78,8 @@ addDecoder([33003, 33005, 34712], async () => Jpeg2000Decoder, undefined, false)
 
 - **33003** (Aperio YCbCr): 3 components, Cb and Cr at half width (dx 2, dy 1), no MCT. The decoder upsamples chroma and converts YCbCr to RGB (BT.601 full range, OpenSlide's tables; OpenSlide repeats each chroma sample).
 - **33005** (Aperio RGB): 3 full-size components with MCT; the decoder's inverse MCT yields RGB.
-- **34712**: plain JPEG 2000, 1 or 3 components.
+- **34712**: plain JPEG 2000, 1 or 3 components. 10x Genomics Xenium images are 16-bit gray (8-bit in some companion images), a raw codestream or a JP2 file per tile.
+- **Byte order**: a codestream has none, but geotiff reads 16-bit results in the TIFF's. When `this.parameters.littleEndian` is false, swap the two bytes of each sample before returning.
 
 dcm2niix's `createFrameDecoder().decode(bytes, { output: 'samples' })` already returns this shape for both Aperio codes (it detects the subsampled chroma). Registered as above, a 300×300 level-0 `readRGB` window vs OpenSlide `slidetool`: `JP2K-33003-1.svs` max 1 (RMS 0.01), `CMU-1-JP2K-33005.svs` exact.
 
@@ -132,7 +134,7 @@ Size (`npm run check:size`, gzip): inlined `core` 74 KB (raw `.wasm` 73 KB). A p
 - Playwright browsers: `npx playwright install chromium firefox webkit`
 - Pinned upstream for comparisons: clone geotiff.js at `v3.1.0` into `.upstream`, then `npm ci && npm run build` there.
 
-Core fixtures (`test/core`, ~65 files incl. JPEG references, ~0.5 MB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; big-endian predictor and deferred-array files; CMYK JPEG (JS fallback); JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image) with libjpeg-turbo references; a lossless JPEG 2000 codestream and a 33005 TIFF (fed to stub decoders). Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, OpenJPEG `opj_compress`, uv).
+Core fixtures (`test/core`, ~65 files incl. JPEG references, ~0.5 MB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; big-endian predictor and deferred-array files; CMYK JPEG (JS fallback); JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image) with libjpeg-turbo references; a lossless JPEG 2000 codestream and a 33005 TIFF (fed to stub decoders); a 16-bit gray 34712 TIFF in both byte orders (decoded by dcm2niix). Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, OpenJPEG `opj_compress`, uv).
 
 Large fixtures for `test:full` and benchmarks (gitignored, ~380 MB):
 
@@ -145,12 +147,21 @@ scripts/make-refs.sh                # libjpeg-turbo references -> fixtures/ref
 (cd test/data && shasum -a 256 -c ../../bench/fixtures.sha256)
 ```
 
+## Public samples
+
+`npm run test:samples` downloads public images once (about 80 MB, to `fixtures/samples`, gitignored), verifies their SHA-256, and compares every page and pyramid level with tifffile's result: lossless levels exactly, lossy ones within 1 at 64 points. It also streams one tile from each of nine whole-slide images by HTTP Range, within 1, or 4 where JPEG chroma is subsampled. It needs no Python. CI runs it weekly and on demand (`samples.yml`), not per commit, so that an outage elsewhere does not fail a change. `bun test/samples/run.mjs --all` adds a 220 MB image.
+
+They cover JPEG 2000: 10x Genomics [Xenium](https://www.10xgenomics.com/support/software/xenium-onboard-analysis/latest/resources/xenium-example-data) images of three software versions (16-bit gray, focal stacks, JP2 and raw codestream tiles) and an 8-bit one written by tifffile. The streamed slides are [OpenSlide test data](https://openslide.cs.cmu.edu/download/openslide-testdata/) (Aperio JPEG and JPEG 2000, generic TIFF, Huron, Philips, Leica, Ventana, Argos), from NiiVue's Hugging Face mirror at a pinned commit. dcm2niix (a development dependency) is the registered decoder.
+
+To add one, describe it in `test/samples/samples.json` (a file inside a zip needs only its byte range; `"stream": true` reads one tile of a large slide), then regenerate `expected.json` as `test/samples/reference.py` explains.
+
 ## Commands
 
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 142 Mocha) |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 142 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm run test:samples` | public images that show edge cases, against tifffile (below) |
 | `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (249) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |

@@ -13,7 +13,7 @@
 - JPEG 2000 (33003/33005/34712): no codec (owner decision 2026-11-09; hayro-jpeg2000 module removed, restorable from dbde6c8). Built-in entries throw a register-a-decoder error; hosts `addDecoder(..., false)` a decoder returning final interleaved RGB (README "JPEG 2000"). dcm2niix `output: 'samples'` fits: 33003 within 1 of OpenSlide.
 - M4 closed: 27 TIFF-based OpenSlide slides, 245 IFDs, all vendors decode, 0 JS fallbacks (`npm run bench:openslide`; reference `bench/openslide-compare.mjs` with OpenSlide `slidetool`). Larger samples not downloaded were skipped. New folders on `/Volumes/TB5/openslide` need the Finder no-preview settings.
 - Size (gz, standalone): JPEG page ~105 KB vs upstream ~33 KB (inlined core 74 KB); worker 64 KB (upstream 91). Next port ideas: `plan-rust.md` §9 "Residual optimizations" and the whole-port audit record.
-- M9 publish: `3.1.0-rc.0` prepared on `release/geotiff-rs-rc0`; owner publishes (`npm publish --access public --tag next`).
+- M9 publish: `3.1.0-rc.0` on npm since 2026-11-10; owner publishes (`npm publish --access public --tag next`).
 - Logs: upstream opportunities `~/src/geotiff.js/plan-optimize.md`; NiiVue consumer follow-ups (transparent missing tiles, vendor tile placement) in `~/src/mono/scratch/plan-tile.md` § "Deferred: TIFF via @niivue/geotiff".
 
 ## Hard rules
@@ -28,7 +28,8 @@
 
 ## Checks
 
-- `npm test`: `cargo test` (7) + core Mocha (142), checked-in `test/core` only.
+- `npm test`: `cargo test` (7) + core Mocha (142) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
+- `npm run test:samples`: public Xenium (downloads ~80 MB once) and OpenSlide (streamed) images vs tifffile (`test/samples`; weekly in CI).
 - `npm run test:full` (249; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
 - `npm run bench`, `bench:read`, `bench:jpeg`, `bench:openslide`, `node bench/openslide-compare.mjs <slides>`, `check:size`.
 - Codec regressions go in `test/core` via `scripts/make-core-fixtures.sh` (47×59 prime), not `test/data`.
