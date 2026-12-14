@@ -15,7 +15,7 @@ export default {
     {
       // The pool posts the compiled core to its workers; keep the bytes out of the worker.
       name: 'stub wasm bytes',
-      load: (id) => (/\/wasm\/(core|j2k)\.wasm\.js$/.test(id) ? "export default '';" : null),
+      load: (id) => (/\/wasm\/core\.wasm\.js$/.test(id) ? "export default '';" : null),
     },
     resolve({ browser: true }),
     commonjs(),

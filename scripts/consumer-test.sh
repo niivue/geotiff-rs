@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs mono's nv-ext-tile TIFF tests, copied verbatim, against the packed
 # tarball installed under the `geotiff` key, then typechecks them with
-# nv-ext-tile's tsconfig (@niivue/niivue types from mono's built package).
+# nv-ext-tile's tsconfig (@niivue/niivue from npm at mono's version: mono's
+# local dist may lack types).
 # MONO defaults to ~/src/mono.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,10 +15,10 @@ cp "$MONO/packages/nv-ext-tile/src/tiff.ts" "$MONO/packages/nv-ext-tile/src/tiff
 cp "$MONO/packages/nv-ext-tile/tsconfig.json" "$WORK/"
 cd "$WORK"
 echo '{"name":"consumer","type":"module","private":true}' > package.json
-bun add --silent "geotiff@$TARBALL" typescript@~5.8.3 @types/bun >/dev/null
-mkdir -p node_modules/@niivue && ln -s "$MONO/packages/niivue" node_modules/@niivue/niivue
+NIIVUE=$(node -p "require('$MONO/packages/niivue/package.json').version")
+bun add --silent "geotiff@$TARBALL" "@niivue/niivue@$NIIVUE" typescript@~5.8.3 @types/bun vite@^6.3.2 >/dev/null
 name=$(bun -e "console.log(require('geotiff/package.json').name)")
-[ "$name" = "@niivue/geotiff" ] || { echo "geotiff resolved to $name"; exit 1; }
+[ "$name" = "@niivue/geotiff-rs" ] || { echo "geotiff resolved to $name"; exit 1; }
 bun test src/tiff.test.ts
 # Pool in Bun (upstream hangs here: Bun rejects its long data: worker URL).
 cat > pool-smoke.mjs <<'JS'

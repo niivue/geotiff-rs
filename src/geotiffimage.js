@@ -929,7 +929,7 @@ class GeoTIFFImage {
         data = fromCMYK(raster);
         break;
       case photometricInterpretations.YCbCr:
-        // The JPEG and JPEG 2000 decoders already return RGB.
+        // The JPEG decoder returns RGB, as registered JPEG 2000 decoders must (README).
         data = [7, 33003, 33005, 34712].includes(Number(fileDirectory.getValue('Compression')))
           ? /** @type {Uint8Array} */ (raster) : fromYCbCr(raster);
         break;

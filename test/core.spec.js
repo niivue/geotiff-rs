@@ -137,10 +137,10 @@ describe('core fixtures: lossless codecs reject bombs and garbage', () => {
 
 // Minimal little-endian TIFF, one uncompressed strip or tile, for layouts the
 // fixture tools cannot write. Values longer than 4 bytes go after the IFD.
-function makeTiff({ width, height, bits, formats, data, tile, byteCount, compression = 1 }) {
+function makeTiff({ width, height, bits, formats, data, tile, byteCount, compression = 1, photometric }) {
   const spp = bits.length;
   const entries = [
-    [256, 3, [width]], [257, 3, [height]], [258, 3, bits], [259, 3, [compression]], [262, 3, [spp >= 3 ? 2 : 1]],
+    [256, 3, [width]], [257, 3, [height]], [258, 3, bits], [259, 3, [compression]], [262, 3, [photometric ?? (spp >= 3 ? 2 : 1)]],
     [277, 3, [spp]], [284, 3, [1]], [339, 3, formats],
     ...(tile ? [[322, 3, [tile]], [323, 3, [tile]], [324, 4, [0]], [325, 4, [byteCount ?? data.length]]]
       : [[273, 4, [0]], [278, 3, [height]], [279, 4, [byteCount ?? data.length]]]),
@@ -268,61 +268,102 @@ describe('core: Pool workers (compiled WASM module posted by the pool)', () => {
   });
 });
 
-// Skipped in a GEOTIFF_J2K=0 build (module omitted; hosts register their own decoder).
-const j2kBuilt = async () => !!(await import('../dist-module/wasm/j2k.wasm.js')).default;
+// No built-in JPEG 2000 codec: reads fail clearly until the host registers one.
+const JPEG2000 = [33003, 33005, 34712];
+const rgbJ2k = () => readFileSync('test/core/rgb.j2k');
 
-describe('core: JPEG 2000 tiles (separate WASM module)', () => {
-  before(async function () { if (!await j2kBuilt()) this.skip(); });
-  // Lossless OpenJPEG codestreams of the core image: decode must be exact.
-  for (const [name, compression, bits, base] of [
-    ['rgb.j2k', 33005, [8, 8, 8], 'rgb'], ['rgb.j2k', 34712, [8, 8, 8], 'rgb'], ['gray.j2k', 34712, [8], 'gray'],
-  ]) {
-    it(`${name} as compression ${compression}`, async () => {
-      const data = readFileSync(`test/core/${name}`);
-      const image = await (await makeTiff({ width: W, height: H, bits, formats: bits.map(() => 1), data, compression })).getImage(0);
-      expect(maxDiff(await image.readRasters({ interleave: true }), await raster(base))).to.equal(0);
+// A checked-in file re-labelled with another compression (classic little-endian TIFF).
+async function openAs(name, compression) {
+  const b = readFileSync(`test/core/${name}.tif`);
+  const dv = new DataView(b.buffer, b.byteOffset, b.length);
+  const ifd = dv.getUint32(4, true);
+  for (let i = 0, n = dv.getUint16(ifd, true); i < n; i++) {
+    const o = ifd + 2 + (i * 12);
+    if (dv.getUint16(o, true) === 259) dv.setUint16(o + 8, compression, true);
+  }
+  return (await fromArrayBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))).getImage(0);
+}
+
+describe('core: JPEG 2000 without a registered decoder', () => {
+  for (const compression of JPEG2000) {
+    it(`compression ${compression} rejects with how to register one`, async () => {
+      const image = await (await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data: rgbJ2k(), compression })).getImage(0);
+      let error;
+      try {
+        await image.readRasters({ interleave: true });
+      } catch (e) {
+        error = e;
+      }
+      expect(error?.message).to.equal(`JPEG 2000 (TIFF compression ${compression}) has no built-in decoder; `
+        + `register one with addDecoder(${compression}, importFn, decoderParameterFn, false)`);
     });
   }
 
-  it('rejects a codestream whose samples do not match the TIFF', async () => {
-    const data = readFileSync('test/core/gray.j2k');
-    const image = await (await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data, compression: 34712 })).getImage(0);
-    let error;
-    try {
-      await image.readRasters({ interleave: true });
-    } catch (e) {
-      error = e;
-    }
-    expect(error?.message).to.match(/does not match the tile/);
-  });
-
-  it('rejects a codestream larger than its strip', async () => {
-    const data = readFileSync('test/core/rgb.j2k');
-    const tiff = await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data, compression: 33005 });
-    const image = await tiff.getImage(0);
-    let error;
-    try {
-      await image.readRasters({ window: [0, 0, 8, 8], interleave: true, width: 8, height: 8 }); // same frame, same tile: fine
-      const { getDecoder } = await import('../dist-module/compression/index.js');
-      await (await getDecoder(33005, { tileWidth: 16, tileHeight: 16, predictor: 1, bitsPerSample: [8, 8, 8], planarConfiguration: 1 }))
-        .decode(new Uint8Array(data).buffer);
-    } catch (e) {
-      error = e;
-    }
-    expect(error?.message).to.match(/larger than 16x16/);
+  it('a many-tile read rejects with and without a Pool, leaving no unhandled rejection', async () => {
+    const { Pool } = await import('../dist-module/geotiff.js');
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    const pool = new Pool(2);
+    const image = await openAs('rgb_jpeg_rgb_tiled', 33003); // 3 x 4 tiles
+    const outcomes = await Promise.all([undefined, pool].map((p) => image.readRGB({ pool: p }).then(() => 'resolved', (e) => e.message)));
+    await pool.destroy();
+    await new Promise((ok) => setTimeout(ok, 50));
+    process.off('unhandledRejection', onUnhandled);
+    expect(outcomes.every((m) => /compression 33003\) has no built-in decoder/.test(m))).to.equal(true);
+    expect(unhandled).to.deep.equal([]);
   });
 });
 
-describe('core: JPEG 2000 in Pool workers (j2k module posted on first use)', () => {
-  before(async function () { if (!await j2kBuilt()) this.skip(); });
-  it('matches the main thread', async () => {
+// Registered last: there is no removeDecoder.
+describe('core: JPEG 2000 with a registered decoder', () => {
+  // The contract: the tile's codestream in, the full tile out as interleaved
+  // 8-bit RGB (or gray); geotiff applies no colour conversion afterwards.
+  let calls = 0;
+  before(async () => {
+    const { addDecoder, BaseDecoder } = await import('../dist-module/geotiff.js');
+    const rgb = await raster('rgb');
+    const gray = await raster('gray');
+    class StubDecoder extends BaseDecoder {
+      decodeBlock(buffer) {
+        const bytes = new Uint8Array(buffer);
+        expect([bytes[0], bytes[1], bytes[2], bytes[3]]).to.deep.equal([0xFF, 0x4F, 0xFF, 0x51]); // SOC, SIZ
+        calls++;
+        return Uint8Array.from(this.parameters.bitsPerSample.length === 3 ? rgb : gray).buffer;
+      }
+    }
+    addDecoder(JPEG2000, async () => StubDecoder, undefined, false);
+  });
+
+  for (const compression of JPEG2000) {
+    for (const [photometric, label] of [[2, 'RGB'], [6, 'YCbCr']]) {
+      it(`${compression}, Photometric ${label}: readRasters and readRGB return the decoder's RGB`, async () => {
+        const image = await (await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data: rgbJ2k(), compression, photometric })).getImage(0);
+        const want = await raster('rgb');
+        expect(maxDiff(await image.readRasters({ interleave: true }), want)).to.equal(0);
+        expect(maxDiff(await image.readRGB({ interleave: true }), want)).to.equal(0);
+      });
+    }
+  }
+
+  it('34712 gray', async () => {
+    const image = await (await makeTiff({ width: W, height: H, bits: [8], formats: [1], data: rgbJ2k(), compression: 34712 })).getImage(0);
+    expect(maxDiff(await image.readRasters({ interleave: true }), await raster('gray'))).to.equal(0);
+  });
+
+  it('decodes on the main thread with a Pool (preferWorker false)', async () => {
     const { Pool } = await import('../dist-module/geotiff.js');
     const pool = new Pool(2);
-    const data = readFileSync('test/core/rgb.j2k');
-    const image = await (await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data, compression: 33005 })).getImage(0);
+    const image = await (await makeTiff({ width: W, height: H, bits: [8, 8, 8], formats: [1, 1, 1], data: rgbJ2k(), compression: 33003 })).getImage(0);
+    const before = calls;
     const pooled = await image.readRasters({ interleave: true, pool });
     await pool.destroy();
+    expect(calls).to.equal(before + 1);
     expect(maxDiff(pooled, await raster('rgb'))).to.equal(0);
+  });
+
+  it('the checked-in Aperio-style 33005 file', async () => {
+    expect(maxDiff(await raster('rgb_j2k'), await raster('rgb'))).to.equal(0);
   });
 });
 

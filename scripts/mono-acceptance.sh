@@ -18,7 +18,7 @@ for p in $(grep -rl '"geotiff"' --include=package.json packages apps | grep -v n
   node -e "const f='$p',j=require('./'+f);for(const k of ['dependencies','devDependencies'])if(j[k]?.geotiff)j[k].geotiff='file:$TGZ';require('fs').writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
 done
 bun install --silent
-[ "$(node -p "require('./node_modules/geotiff/package.json').name")" = "@niivue/geotiff" ]
+[ "$(node -p "require('./node_modules/geotiff/package.json').name")" = "@niivue/geotiff-rs" ]
 (cd packages/niivue && bun run build >/dev/null)
 (cd packages/nv-ext-tile && bun test && bun run typecheck && bun run build >/dev/null)
 cd apps/demo-ext-tile

@@ -73,13 +73,12 @@ for f in "$OUT"/*jpeg*.tif; do
   gdal_translate -q -of GTiff -co COMPRESS=NONE -co INTERLEAVE=PIXEL "$f" "$OUT/ref/$(basename "$f")"
 done
 
-# Lossless JPEG 2000 codestreams (OpenJPEG, reversible 5/3 + RCT); the core
-# spec wraps them in TIFFs with compression 33005 / 34712.
+# Lossless JPEG 2000 codestream (OpenJPEG, reversible 5/3 + RCT); the core
+# spec feeds it to registered stub decoders (no built-in JPEG 2000 codec).
 magick "$OUT/rgb.tif" "$TMP/rgb.ppm" && opj_compress -i "$TMP/rgb.ppm" -o "$OUT/rgb.j2k" >/dev/null
-magick "$OUT/gray.tif" "$TMP/gray.pgm" && opj_compress -i "$TMP/gray.pgm" -o "$OUT/gray.j2k" >/dev/null
 
-# rgb.j2k as an Aperio-style JPEG 2000 TIFF (compression 33005, one strip), for
-# the browser test: a minimal little-endian IFD; values longer than 4 bytes after it.
+# rgb.j2k as an Aperio-style JPEG 2000 TIFF (compression 33005, one strip):
+# a minimal little-endian IFD; values longer than 4 bytes after it.
 node -e "
 const fs = require('fs');
 const data = fs.readFileSync('$OUT/rgb.j2k');
