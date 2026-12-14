@@ -54,7 +54,7 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 | 50000 | ZSTD | upstream JS |
 | 50001 | WebP | upstream JS (browser native) |
 
-Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type, little-endian samples through typed-array views (one `set()` per row for whole pixels) instead of a `DataView` call per sample.
+Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type, little-endian samples (chunky and planar) through typed-array views instead of a `DataView` call per sample. `getTileOrStrip` loads offsets and byte counts in parallel, and `BlockedSource` serves cached reads without waiting on its coalescing timer.
 
 ## JPEG 2000
 
@@ -91,15 +91,19 @@ Pass `preferWorker = false`: registrations do not reach the default Pool workers
 
 | file (codec) | Node upstream | Node port | Bun upstream | Bun port |
 |---|---|---|---|---|
-| stripped.tiff (none, 15×u16) | 30.6 | 2.7 | 6.8 | 2.3 |
-| float32.tiff (none) | 34.9 | 2.4 | 19.9 | 2.0 |
-| packbits.tiff | 48.6 | 3.7 | 47.2 | 3.6 |
-| lzw.tiff | 142.6 | 26.3 | 136.5 | 24.1 |
-| lzw_predictor.tiff | 142.2 | 26.8 | 128.6 | 24.4 |
-| deflate.tiff | 77.8 | 18.7 | 56.7 | 18.7 |
-| deflate_predictor_tiled.tiff | 76.5 | 19.2 | 58.5 | 20.0 |
-| float32zstd.tiff (zstd, JS) | 47.6 | 15.2 | 51.5 | 14.6 |
-| CMU-1-Small-Region.svs (JPEG) | 384.3 | 30.2 | 230.5 | 29.9 |
+| stripped.tiff (none, 15×u16) | 32.3 | 1.8 | 7.5 | 1.3 |
+| float32.tiff (none) | 36.4 | 1.8 | 20.2 | 1.0 |
+| interleave.tiff (none, planar) | 30.5 | 4.3 | 7.0 | 3.9 |
+| packbits.tiff | 52.5 | 3.0 | 44.3 | 3.0 |
+| lzw.tiff | 152.8 | 24.3 | 138.2 | 27.1 |
+| lzw_predictor.tiff | 148.1 | 24.4 | 131.9 | 26.1 |
+| tiledplanarlzw.tiff (LZW, planar) | 154.6 | 38.4 | 121.9 | 35.5 |
+| deflate.tiff | 79.8 | 19.2 | 54.1 | 19.3 |
+| deflate_predictor_tiled.tiff | 78.4 | 20.7 | 56.4 | 20.5 |
+| float32zstd.tiff (zstd, JS) | 49.5 | 15.2 | 50.4 | 15.7 |
+| CMU-1-Small-Region.svs (JPEG) | 393.9 | 30.4 | 246.5 | 28.0 |
+
+Through `BlockedSource`, 130 cached single-tile `readRGB` calls on `CMU-1-Small-Region.svs` drop from 185 ms to 28.6 ms (6.5×), and cold whole-image Range fetches drop from 18 to 1.
 
 ## JPEG benchmark
 
@@ -107,13 +111,13 @@ Isolated per-tile decode of 130 tiles from `CMU-1-Small-Region.svs` (240×240), 
 
 | Runtime | upstream jpeg.js | port (Rust) |
 |---|---|---|
-| Node 26.13 | 1.47 | 0.22 |
-| Bun 1.3.13 | 1.08 | 0.21 |
+| Node 26.13 | 1.89 | 0.23 |
+| Bun 1.4.0 | 1.21 | 0.20 |
 | Chromium 156 main / worker | 1.79 / 1.73 | 0.20 / 0.21 |
 | Firefox 157 main / worker | 1.98 / 1.95 | 0.23 / 0.23 |
 | WebKit 27.2 main / worker | 1.10 / 1.10 | 0.21 / 0.20 |
 
-End to end, `readRGB` of the full 2220×2967 level: Node 370 → 181 ms (2.0×), Bun 173 → 62 ms (2.8×). The remaining time is mostly upstream's JS window assembly.
+End to end, `readRGB` of the full 2220×2967 level: Node 398 → 30.0 ms (13.3×), Bun 189 → 28.4 ms (6.7×).
 
 Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox / WebKit: SVS 397 → 29 / 302 → 35 / 240 → 30; LZW 132 → 26 / 129 → 42 / 112 → 28; Deflate 77 → 19 / 61 → 33 / 28 → 20. `DecompressionStream` was slower than the Rust Deflate in all three, even with every block in flight.
 
@@ -123,7 +127,7 @@ Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's
 
 Accuracy against libjpeg-turbo (via GDAL): ≤1 LSB on RGB and SVS tiles. On 2×2-subsampled YCbCr ≤4 LSB (zune-jpeg's chroma upsampler rounds differently), where upstream's nearest-neighbour chroma reaches 11–59 LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size (`npm run check:size`, gzip): inlined `core` 74 KB (raw `.wasm` 73 KB). A page opening a JPEG slide fetches about 105 KB vs 33 KB with upstream; all standalone `/tiff` chunks 165 KB vs 118 KB; Pool worker 64 KB (upstream 91 KB); npm tarball 233 KB (upstream 974 KB).
+Size (`npm run check:size`, gzip): inlined `core` 75 KB (raw `.wasm` 74 KB). All standalone `/tiff` chunks 183 KB vs 134 KB with upstream; Pool worker 64 KB (upstream 91 KB); npm tarball 236 KB (upstream 974 KB).
 
 ## Setup
 
@@ -160,9 +164,9 @@ To add one, describe it in `test/samples/samples.json` (a file inside a zip need
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 142 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 147 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
 | `npm run test:samples` | public images that show edge cases, against tifffile (below) |
-| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (249) |
+| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (272) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
 | `npm run test:browser` | `readRasters` (JPEG, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
