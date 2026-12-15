@@ -106,7 +106,7 @@ export class BlockedSource extends BaseSource {
         const short = cached && cached.length < this.blockSize && cached.top < top;
         // An exact read can retry a block cut short by a failed EOF confirmation.
         if (short && !exact && fileSize === null) {
-          top = cached.top;
+          ({ top } = cached);
         }
         if ((!cached || (exact && short)) && !this.blockRequests.has(blockId)) {
           this.blockIdsToFetch.add(blockId);

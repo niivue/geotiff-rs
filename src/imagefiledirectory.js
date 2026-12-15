@@ -520,7 +520,7 @@ export class ImageFileDirectoryParser {
 
     // if the slice does not cover the whole IFD, request a bigger slice, where the
     // whole IFD fits: num of entries + n x tag length + offset to next IFD
-    const byteSize = offsetSize + numDirEntries * entrySize + (this.bigTiff ? 8 : 4);
+    const byteSize = offsetSize + (numDirEntries * entrySize) + (this.bigTiff ? 8 : 4);
     if (!dataSlice.covers(offset, byteSize)) {
       dataSlice = await this.getSlice(offset, byteSize);
     }
