@@ -201,6 +201,7 @@ class DeferredArray {
       this.fullFetchPromise = this.source.fetch([{
         offset: this.arrayOffset,
         length: this.itemSize * this.length,
+        exact: true,
       }]).then((data) => {
         const dataSlice = new DataSlice(
           data[0],
@@ -225,6 +226,9 @@ class DeferredArray {
         this.fetchIndexPromises.clear();
 
         return result;
+      }).catch((error) => {
+        this.fullFetchPromise = null;
+        throw error;
       });
     }
     return this.fullFetchPromise;
@@ -254,6 +258,7 @@ class DeferredArray {
         const fetchPromise = this.source.fetch([{
           offset,
           length: this.itemSize,
+          exact: true,
         }]).then((data) => {
           const dataSlice = new DataSlice(
             data[0],
@@ -266,9 +271,8 @@ class DeferredArray {
 
           this.data[index] = value;
           this.maskBitmap[byteIndex] |= bitMask;
-          this.fetchIndexPromises.delete(index);
           return value;
-        });
+        }).finally(() => this.fetchIndexPromises.delete(index));
         this.fetchIndexPromises.set(index, fetchPromise);
       }
       return this.fetchIndexPromises.get(index);
@@ -483,7 +487,8 @@ export class ImageFileDirectoryParser {
         await this.source.fetch([
           {
             offset,
-            length: typeof length !== 'undefined' ? length : fallbackLength,
+            length: length ?? fallbackLength,
+            exact: length !== undefined,
           },
         ])
       )[0],
@@ -506,13 +511,16 @@ export class ImageFileDirectoryParser {
     const offsetSize = this.bigTiff ? 8 : 2;
 
     let dataSlice = await this.getSlice(offset);
+    if (!dataSlice.covers(offset, offsetSize)) {
+      dataSlice = await this.getSlice(offset, offsetSize);
+    }
     const numDirEntries = this.bigTiff
       ? dataSlice.readUint64(offset)
       : dataSlice.readUint16(offset);
 
     // if the slice does not cover the whole IFD, request a bigger slice, where the
     // whole IFD fits: num of entries + n x tag length + offset to next IFD
-    const byteSize = numDirEntries * (entrySize + (this.bigTiff ? 16 : 6));
+    const byteSize = offsetSize + numDirEntries * entrySize + (this.bigTiff ? 8 : 4);
     if (!dataSlice.covers(offset, byteSize)) {
       dataSlice = await this.getSlice(offset, byteSize);
     }

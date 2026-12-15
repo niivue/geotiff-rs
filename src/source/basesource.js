@@ -2,6 +2,7 @@
  * @typedef {Object} Slice
  * @property {number} offset
  * @property {number} length
+ * @property {boolean} [exact] Reject a short remote read within the known file bounds (tile/strip data)
  */
 
 /** @typedef {Slice & {data: ArrayBufferLike}} SliceWithData */

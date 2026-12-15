@@ -9,10 +9,13 @@ WORK=$(mktemp -d)
 cd "$ROOT" && TARBALL="$ROOT/$(npm pack --silent | tail -1)"
 trap 'rm -rf "$WORK" "$TARBALL"' EXIT
 cp -R "$MONO/packages/nv-ext-tile/src" "$WORK/src"
-cp "$MONO/packages/nv-ext-tile/tsconfig.json" "$WORK/"
+cp "$MONO/tsconfig.base.json" "$WORK/"
+sed 's#"\.\./\.\./tsconfig.base.json"#"./tsconfig.base.json"#' "$MONO/packages/nv-ext-tile/tsconfig.json" > "$WORK/tsconfig.json"
 cd "$WORK"
 echo '{"name":"consumer","type":"module","private":true}' > package.json
-NIIVUE=$(node -p "require('$MONO/packages/niivue/package.json').version")
+# mono's niivue version lags its source (nv-ext-tile imports newer exports): use @next.
+NIIVUE=$(npm view @niivue/niivue@next version)
+echo "@niivue/niivue $NIIVUE"
 DCM=$(node -p "require('$MONO/packages/nv-ext-tile/package.json').devDependencies['@niivue/dcm2niix']")
 ZARRITA=$(node -p "require('$MONO/packages/nv-ext-tile/package.json').dependencies['@niivue/zarrita-rs']")
 bun add --silent "@niivue/geotiff-rs@$TARBALL" "@niivue/niivue@$NIIVUE" "@niivue/dcm2niix@$DCM" "@niivue/zarrita-rs@$ZARRITA" typescript@~5.9.3 @types/bun vite@^6.3.2 >/dev/null

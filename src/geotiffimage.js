@@ -468,7 +468,7 @@ class GeoTIFFImage {
     // resolve each request by potentially applying array normalization
       request = (async () => {
         // Fetched only on a cache miss: a cached tile needs no source read.
-        const slice = (await this.source.fetch([{ offset, length: byteCount }], signal))[0];
+        const slice = (await this.source.fetch([{ offset, length: byteCount, exact: true }], signal))[0];
         let data = await poolOrDecoder.decode(slice);
         const sampleFormat = /** @type {1|2|3} */ (this.getSampleFormat());
         const bitsPerSample = this.getBitsPerSample();

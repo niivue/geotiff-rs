@@ -50,16 +50,19 @@ export class XHRClient extends BaseClient {
         const data = xhr.response;
         resolve(new XHRResponse(xhr, data));
       };
-      xhr.onerror = reject;
+      // As fetch does: a network failure (also a cross-origin 416 without CORS) is a TypeError.
+      xhr.onerror = () => reject(new TypeError('Network request failed'));
       xhr.onabort = () => reject(new AbortError('Request aborted'));
-      xhr.send();
-
       if (signal) {
         if (signal.aborted) {
-          xhr.abort();
+          reject(new AbortError('Request aborted'));
+          return;
         }
-        signal.addEventListener('abort', () => xhr.abort());
+        const onAbort = () => xhr.abort();
+        signal.addEventListener('abort', onAbort);
+        xhr.onloadend = () => signal.removeEventListener('abort', onAbort);
       }
+      xhr.send();
     });
   }
 

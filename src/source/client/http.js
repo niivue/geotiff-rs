@@ -57,7 +57,7 @@ export class HttpClient extends BaseClient {
           headers,
         },
         (response) => {
-          const dataPromise = new Promise((resolveData) => {
+          const dataPromise = new Promise((resolveData, rejectData) => {
             /** @type {Uint8Array[]} */
             const chunks = [];
 
@@ -68,11 +68,17 @@ export class HttpClient extends BaseClient {
 
             // concatenate all chunks and resolve the promise with the resulting buffer
             response.on('end', () => {
-              const data = Buffer.concat(chunks).buffer;
-              resolveData(data);
+              // Small bodies share Buffer's pool slab: copy out only those.
+              const buffer = Buffer.concat(chunks);
+              resolveData(buffer.byteLength === buffer.buffer.byteLength
+                ? buffer.buffer
+                : buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength));
             });
-            response.on('error', reject);
+            // An abort surfaces here as 'aborted'; the block cache retries only an AbortError.
+            response.on('error', (error) => rejectData(signal?.aborted ? new AbortError('Request aborted') : error));
           });
+          // A body nobody reads (an error status) must not raise an unhandled rejection.
+          dataPromise.catch(() => {});
           resolve(new HttpResponse(response, dataPromise));
         },
       );
@@ -82,7 +88,9 @@ export class HttpClient extends BaseClient {
         if (signal.aborted) {
           request.destroy(new AbortError('Request aborted'));
         }
-        signal.addEventListener('abort', () => request.destroy(new AbortError('Request aborted')));
+        const onAbort = () => request.destroy(new AbortError('Request aborted'));
+        signal.addEventListener('abort', onAbort);
+        request.on('close', () => signal.removeEventListener('abort', onAbort));
       }
     });
   }

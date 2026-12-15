@@ -28,8 +28,12 @@ CHECKER=packages/nv-ext-tile/scripts/check-standalone.ts
   | sed "s/const ENTRIES = \[.*\]/const ENTRIES = ['tiff.js']/" > "$BUILD/scripts/check-standalone.ts"
 cd "$BUILD"
 echo '{"name":"standalone","type":"module","private":true}' > package.json
-NIIVUE=$(node -p "require('$MONO/packages/niivue/package.json').version")
-bun add --silent "@niivue/geotiff-rs@$TARBALL" "@niivue/niivue@$NIIVUE" vite@6 >/dev/null
+# mono's niivue version lags its source (nv-ext-tile imports newer exports): use @next.
+NIIVUE=$(npm view @niivue/niivue@next version)
+echo "@niivue/niivue $NIIVUE"
+# check-standalone.ts imports the private @niivue/dev-tooling (TS sources, run by Bun).
+cp -R "$MONO/packages/dev-tooling" dev-tooling
+bun add --silent "@niivue/geotiff-rs@$TARBALL" "@niivue/niivue@$NIIVUE" "@niivue/dev-tooling@file:./dev-tooling" vite@6 >/dev/null
 cat > vite.config.mjs <<'CFG'
 export default {
   build: {

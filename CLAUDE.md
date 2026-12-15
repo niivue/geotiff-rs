@@ -14,6 +14,7 @@
 - M4 closed: 27 TIFF-based OpenSlide slides, 245 IFDs, all vendors decode, 0 JS fallbacks (`npm run bench:openslide`; reference `bench/openslide-compare.mjs` with OpenSlide `slidetool`). Larger samples not downloaded were skipped. New folders on `/Volumes/TB5/openslide` need the Finder no-preview settings.
 - Size (gz, standalone): JPEG page ~105 KB vs upstream ~33 KB (inlined core 74 KB); worker 64 KB (upstream 91). Next port ideas: `plan-rust.md` §9 "Residual optimizations" and the whole-port audit record.
 - M9 publish: `3.1.0-rc.0` on npm since 2026-11-10; owner publishes (`npm publish --access public --tag next`).
+- rc.2 (capped Range replies, `~/src/mono/scratch/plan-geotiff.md`): local branch `fix/capped-range-reads`, awaiting owner sign-off; results in `plan-rust.md` §9 and `audit_response.md`. NiiVue wrapper patch (required with rc.2: passes the EOF-confirmation 416 to geotiff; applies cleanly on PR #985): worktree `~/src/mono-geotiff-cap` (copy in gitignored `scratch/`). `test:mono`/`test:package` fail 2 on mono without it; `MONO=~/src/mono-geotiff-cap` passes. After publish: bump the nv-ext-tile and demo-ext-tile pins + `bun.lock` together; offer upstream, record in `UPSTREAM`.
 - Logs: upstream opportunities `~/src/geotiff.js/plan-optimize.md`; NiiVue consumer follow-ups (transparent missing tiles, vendor tile placement) in `~/src/mono/scratch/plan-tile.md` § "Deferred: TIFF via @niivue/geotiff".
 
 ## Hard rules
@@ -28,9 +29,9 @@
 
 ## Checks
 
-- `npm test`: `cargo test` (7) + core Mocha (142) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
+- `npm test`: `cargo test` (7) + core Mocha (159) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
 - `npm run test:samples`: public Xenium (downloads ~80 MB once) and OpenSlide (streamed) images vs tifffile (`test/samples`; weekly in CI).
-- `npm run test:full` (249; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
+- `npm run test:full` (284; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
 - `npm run bench`, `bench:read`, `bench:jpeg`, `bench:openslide`, `node bench/openslide-compare.mjs <slides>`, `check:size`.
 - Codec regressions go in `test/core` via `scripts/make-core-fixtures.sh` (47×59 prime), not `test/data`.
 
@@ -48,6 +49,7 @@
 - `geotiffimage.js` `_readRaster` typed-array fast path; YCbCr skip for compression 7.
 - `compression/index.js`: strip `tileHeight` = min(RowsPerStrip, ImageLength); LZW/Deflate/PackBits → `wasmcodec.js` (upstream `lzw.js`/`deflate.js`/`packbits.js` deleted: port syncs to `rust/src/codecs.rs`); JPEG entry; JPEG 2000 entries that throw until a host registers a decoder.
 - PR #543 applied (predictor 2 big-endian); predictor 3 rebuilds words in file byte order. Rust follows both.
+- `source/remote.js` `fetchSlice` resumes short 206 replies (README "Differences"): 1-byte overlap while size unknown, a 1-byte reply confirmed at the cursor (416 sets size, checked vs `*/N`; TypeError = CORS-less 416, retried once, then ends the slice unsized unless a known size rules EOF out). `Slice.exact` (tile/strip, deferred arrays, NiiVue NDPI spans): an exact read past a presumed (not known) EOF throws `Incomplete read`; a later exact read refetches the short blocks. `blockedsource.js`: speculative reads return only the contiguous prefix at a presumed EOF; per-block promises handled (fast failures were unhandled rejections, fatal in Node). Unblocked `fetch()` slices a full-file reply to the request. Aborts (any reason) are never EOF. `httputils.js`: `bytes A-B/*`, unit case-insensitive. `client/http.js`: exact-length bodies, AbortError mid-body, abort listener released. `client/xhr.js`: network failure → TypeError, abort listener released.
 - `rgb.ts` gray scaling `255/(2^bits-1)`; `geotiff.js` re-exports `RemoteSourceOptions`/`BlockedSourceOptions`.
 
 ## Environment
