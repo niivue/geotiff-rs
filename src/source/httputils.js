@@ -52,7 +52,8 @@ export function parseContentType(rawContentType) {
 }
 
 /**
- * Parse a 'Content-Range' header value to its start, end, and total parts
+ * Parse a 'Content-Range' header value to its start, end, and total parts;
+ * parts absent from the unsatisfied or unknown-length forms are NaN
  * @param {string|undefined} rawContentRange the raw string to parse from
  * @returns {{start: number, end: number, total: number}} the parsed parts
  */
@@ -62,7 +63,7 @@ export function parseContentRange(rawContentRange) {
   let total = NaN;
 
   if (rawContentRange) {
-    [, start, end, total] = (rawContentRange.match(/bytes (\d+)-(\d+)\/(\d+)/) || []).map(Number);
+    [, start, end, total] = (rawContentRange.match(/^bytes (?:(\d+)-(\d+)|\*)\/(\d+|\*)$/i) || []).map(Number);
   }
 
   return { start, end, total };

@@ -48,7 +48,7 @@ async function createIFDWithDeferredArray(dataBuffer, arrayOffset, littleEndian,
   const parser = new ImageFileDirectoryParser(mockSource, littleEndian, false, false);
   const ifd = await parser.parseFileDirectoryAt(0);
 
-  return { ifd, tag: testTag };
+  return { ifd, tag: testTag, source: mockSource };
 }
 
 describe('DeferredArray (tested through IFD)', () => {
@@ -98,6 +98,20 @@ describe('DeferredArray (tested through IFD)', () => {
     expect(values).to.be.an.instanceof(Uint32Array);
     expect(values).to.have.lengthOf(5);
     expect(Array.from(values)).to.deep.equal([0, 10, 20, 30, 40]);
+  });
+
+  it('retries interrupted index and whole-array reads', async () => {
+    const buffer = new ArrayBuffer(1032);
+    new DataView(buffer).setUint32(1024, 42, true);
+    const { ifd, tag, source } = await createIFDWithDeferredArray(buffer, 1024, true, fieldTypes.LONG, 2);
+    const fetch = source.fetch;
+    for (const read of [() => ifd.loadValueIndexed(tag, 0), () => ifd.loadValue(tag)]) {
+      source.fetch = async () => { throw new Error('Interrupted'); };
+      await expect(read()).to.be.rejectedWith('Interrupted');
+      source.fetch = fetch;
+      const result = await read();
+      expect(typeof result === 'number' ? result : result[0]).to.equal(42);
+    }
   });
 
   it('should preserve big-endian byte order for deferred arrays', async () => {

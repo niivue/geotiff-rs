@@ -1,6 +1,6 @@
 {
   "name": "@niivue/geotiff-rs",
-  "version": "3.1.0-rc.0",
+  "version": "3.1.0-rc.2",
   "description": "Read-only port of the geotiff.js 3.1 read API with Rust/WASM decoders (JPEG, LZW, Deflate, PackBits); writer unsupported; JPEG 2000 via a host-registered decoder",
   "repository": {
     "type": "git",
@@ -28,7 +28,7 @@
   "scripts": {
     "build": "scripts/build-wasm.sh && rm -rf dist-module && tsc && rollup -c rollup.worker.config.js",
     "pretest": "npm run build",
-    "test": "cargo test --quiet && mocha test/core.spec.js test/jpegwasm.spec.js test/globals.spec.js test/imagefiledirectory.spec.js test/pool.spec.js test/predictor-byte-order.spec.js && bun test/samples/run.mjs gray16 gray16-be",
+    "test": "cargo test --quiet && mocha test/core.spec.js test/jpegwasm.spec.js test/globals.spec.js test/imagefiledirectory.spec.js test/pool.spec.js test/predictor-byte-order.spec.js test/remote.spec.js && bun test/samples/run.mjs gray16 gray16-be",
     "test:package": "npm run build && scripts/consumer-test.sh && scripts/standalone-test.sh",
     "test:samples": "npm run build && bun test/samples/run.mjs",
     "test:jpeg": "node bench/jpeg-corpus.mjs",

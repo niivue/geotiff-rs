@@ -90,7 +90,7 @@ export class BlockedSource extends BaseSource {
     /** @type {Set<number>} */
     const needed = new Set();
 
-    for (const { offset, length } of slices) {
+    for (const { offset, length, exact } of slices) {
       let top = offset + length;
 
       const { fileSize } = this;
@@ -102,7 +102,13 @@ export class BlockedSource extends BaseSource {
 
       for (let current = firstBlockOffset; current < top; current += this.blockSize) {
         const blockId = Math.floor(current / this.blockSize);
-        if (!this.blockCache.has(blockId) && !this.blockRequests.has(blockId)) {
+        const cached = this.blockCache.peek(blockId);
+        const short = cached && cached.length < this.blockSize && cached.top < top;
+        // An exact read can retry a block cut short by a failed EOF confirmation.
+        if (short && !exact && fileSize === null) {
+          ({ top } = cached);
+        }
+        if ((!cached || (exact && short)) && !this.blockRequests.has(blockId)) {
           this.blockIdsToFetch.add(blockId);
           missingBlockIds.push(blockId);
         }
@@ -215,7 +221,7 @@ export class BlockedSource extends BaseSource {
 
         for (const blockId of group.blockIds) {
           // make an async IIFE for each block
-          this.blockRequests.set(blockId, (async () => {
+          const request = (async () => {
             try {
               // Only this block's group: a slow or failed range must not hold or fail the others.
               const response = await groupRequests[groupIndex];
@@ -243,7 +249,11 @@ export class BlockedSource extends BaseSource {
             } finally {
               this.blockRequests.delete(blockId);
             }
-          })());
+          })();
+          // A fast failure can settle before a concurrent fetch() collects it; that fetch
+          // reports the missing block, so this rejection must not go unhandled (fatal in Node).
+          request.catch(() => {});
+          this.blockRequests.set(blockId, request);
         }
       }
       this.blockIdsToFetch.clear();
@@ -296,42 +306,25 @@ export class BlockedSource extends BaseSource {
    */
   readSliceData(slices, blocks) {
     return slices.map((slice) => {
-      let top = slice.offset + slice.length;
-      if (this.fileSize !== null) {
-        top = Math.min(this.fileSize, top);
-      }
-      const blockIdLow = Math.floor(slice.offset / this.blockSize);
-      const blockIdHigh = Math.floor((top - 1) / this.blockSize);
+      const top = Math.min(slice.offset + slice.length, this.fileSize ?? Infinity);
       const sliceData = new ArrayBuffer(slice.length);
-      const sliceView = new Uint8Array(sliceData);
-
-      for (let blockId = blockIdLow; blockId <= blockIdHigh; ++blockId) {
-        const block = blocks.get(blockId);
-        if (!block) {
-          continue;
+      const view = new Uint8Array(sliceData);
+      let cursor = slice.offset;
+      for (let id = Math.floor(cursor / this.blockSize); cursor < top; ++id) {
+        const block = blocks.get(id);
+        if (!block || cursor < block.offset || cursor >= block.top) {
+          break;
         }
-        const delta = block.offset - slice.offset;
-        const topDelta = block.top - top;
-        let blockInnerOffset = 0;
-        let rangeInnerOffset = 0;
-        let usedBlockLength;
-
-        if (delta < 0) {
-          blockInnerOffset = -delta;
-        } else if (delta > 0) {
-          rangeInnerOffset = delta;
-        }
-
-        if (topDelta < 0) {
-          usedBlockLength = block.length - blockInnerOffset;
-        } else {
-          usedBlockLength = top - block.offset - blockInnerOffset;
-        }
-
-        const blockView = new Uint8Array(block.data, blockInnerOffset, usedBlockLength);
-        sliceView.set(blockView, rangeInnerOffset);
+        const end = Math.min(top, block.top);
+        view.set(new Uint8Array(block.data, cursor - block.offset, end - cursor), cursor - slice.offset);
+        cursor = end;
       }
-
+      if (cursor < top) {
+        if (slice.exact) {
+          throw new Error(`Incomplete read: bytes ${slice.offset}-${top - 1}`);
+        }
+        return sliceData.slice(0, cursor - slice.offset);
+      }
       return sliceData;
     });
   }
