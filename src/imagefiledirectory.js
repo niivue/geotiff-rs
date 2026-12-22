@@ -1,4 +1,5 @@
 import DataSlice from './dataslice.js';
+import { fetchExact } from './source/fetchexact.js';
 
 import {
   fieldTypes,
@@ -7,6 +8,12 @@ import {
   resolveTag,
   getFieldTypeSize,
 } from './globals.js';
+
+// Limits on what parsing one IFD holds, whatever counts a damaged or hostile file declares.
+// The largest of 624 sample files hold 26 entries and 0.8 KB of values.
+const MAX_IFD_ENTRIES = 256;
+// About 10,000 bands or 1,300 tie points. Values past it are deferred, not refused.
+const MAX_IFD_VALUE_BYTES = 65536;
 
 /**
  * Allocates an appropriate TypedArray based on the TIFF field type.
@@ -164,8 +171,8 @@ function getValues(outValues = null, readMethod, dataSlice, fieldType, count, of
 
 /**
  * Lazily-loaded array for large TIFF field values that are fetched on-demand.
- * Supports loading individual indices or the entire array. Uses a bitmap to track
- * which values have been loaded to avoid redundant fetches.
+ * Supports loading individual indices or the entire array. Holds only the values
+ * that were asked for: a file can declare any length.
  */
 class DeferredArray {
   /**
@@ -184,9 +191,11 @@ class DeferredArray {
     this.bigTiff = bigTiff;
     this.fieldType = fieldType;
     this.length = length;
-    this.data = getArrayForSamples(fieldType, length);
     this.itemSize = getFieldTypeSize(fieldType);
-    this.maskBitmap = new Uint8Array(Math.ceil(length / 8));
+    /** @type {Map<number, number|bigint>} values loaded by index */
+    this.values = new Map();
+    /** @type {import('./geotiff.js').TypedArray|Array<number>|null} */
+    this.allValues = null;
     this.fetchIndexPromises = new Map();
     this.fullFetchPromise = null;
   }
@@ -198,19 +207,17 @@ class DeferredArray {
    */
   async loadAll() {
     if (!this.fullFetchPromise) {
-      this.fullFetchPromise = this.source.fetch([{
-        offset: this.arrayOffset,
-        length: this.itemSize * this.length,
-        exact: true,
-      }]).then((data) => {
+      this.fullFetchPromise = fetchExact(
+        this.source, this.arrayOffset, this.itemSize * this.length,
+      ).then((data) => {
         const dataSlice = new DataSlice(
-          data[0],
+          data,
           this.arrayOffset,
           this.littleEndian,
           this.bigTiff,
         );
         const result = getValues(
-          this.data,
+          null,
           getDataSliceReader(dataSlice, this.fieldType),
           dataSlice,
           this.fieldType,
@@ -219,10 +226,9 @@ class DeferredArray {
           true,
         );
 
-        // Mark all items as loaded in the bitmap
-        this.maskBitmap.fill(0xFF);
-
-        // Clean up any pending individual fetch promises since all data is now loaded
+        // Clean up the individual values and pending fetches since all data is now loaded
+        this.allValues = result;
+        this.values.clear();
         this.fetchIndexPromises.clear();
 
         return result;
@@ -243,25 +249,22 @@ class DeferredArray {
    * @throws {RangeError} If index is out of bounds
    */
   async get(index) {
-    if (index < 0 || index >= this.data.length) {
+    if (index < 0 || index >= this.length) {
       throw new RangeError(
-        `Index ${index} out of bounds for length ${this.data.length}`,
+        `Index ${index} out of bounds for length ${this.length}`,
       );
     }
+    if (this.allValues) {
+      return this.allValues[index];
+    }
 
-    const byteIndex = Math.floor(index / 8);
-    const bitMask = 1 << index % 8;
     const offset = this.arrayOffset + (index * this.itemSize);
 
-    if ((this.maskBitmap[byteIndex] & bitMask) === 0) {
+    if (!this.values.has(index)) {
       if (!this.fetchIndexPromises.has(index)) {
-        const fetchPromise = this.source.fetch([{
-          offset,
-          length: this.itemSize,
-          exact: true,
-        }]).then((data) => {
+        const fetchPromise = fetchExact(this.source, offset, this.itemSize).then((data) => {
           const dataSlice = new DataSlice(
-            data[0],
+            data,
             this.arrayOffset + (index * this.itemSize),
             this.littleEndian,
             this.bigTiff,
@@ -269,15 +272,14 @@ class DeferredArray {
           const readMethod = getDataSliceReader(dataSlice, this.fieldType);
           const value = readMethod.call(dataSlice, offset);
 
-          this.data[index] = value;
-          this.maskBitmap[byteIndex] |= bitMask;
+          this.values.set(index, value);
           return value;
         }).finally(() => this.fetchIndexPromises.delete(index));
         this.fetchIndexPromises.set(index, fetchPromise);
       }
       return this.fetchIndexPromises.get(index);
     }
-    return this.data[index];
+    return /** @type {number|bigint} */ (this.values.get(index));
   }
 }
 
@@ -499,6 +501,16 @@ export class ImageFileDirectoryParser {
   }
 
   /**
+   * @param {number} offset Byte offset of a tag's values
+   * @param {number} length Their length in bytes
+   * @returns {Promise<DataSlice>}
+   */
+  async getTagSlice(offset, length) {
+    const data = await fetchExact(this.source, offset, length);
+    return new DataSlice(data, offset, this.littleEndian, this.bigTiff);
+  }
+
+  /**
    * Instructs to parse an image file directory at the given file offset.
    * As there is no way to ensure that a location is indeed the start of an IFD,
    * this function must be called with caution (e.g only using the IFD offsets from
@@ -517,6 +529,9 @@ export class ImageFileDirectoryParser {
     const numDirEntries = this.bigTiff
       ? dataSlice.readUint64(offset)
       : dataSlice.readUint16(offset);
+    if (numDirEntries > MAX_IFD_ENTRIES) {
+      throw new RangeError(`Invalid IFD: ${numDirEntries} entries`);
+    }
 
     // if the slice does not cover the whole IFD, request a bigger slice, where the
     // whole IFD fits: num of entries + n x tag length + offset to next IFD
@@ -524,10 +539,17 @@ export class ImageFileDirectoryParser {
     if (!dataSlice.covers(offset, byteSize)) {
       dataSlice = await this.getSlice(offset, byteSize);
     }
+    // Entries past the end of the file are zeros made up by the source. (A missing next IFD offset is harmless.)
+    const entriesEnd = offset + byteSize - (this.bigTiff ? 8 : 4);
+    if (entriesEnd > (this.source.fileSize ?? Infinity)) {
+      throw new Error(`Incomplete read: bytes ${offset}-${entriesEnd - 1}`);
+    }
 
     const actualizedFields = new Map();
     const deferredFields = new Map();
     const deferredArrays = new Map();
+
+    let valueBytesLeft = MAX_IFD_VALUE_BYTES;
 
     // loop over the IFD and create a file directory object
     let i = offset + (this.bigTiff ? 8 : 2);
@@ -567,8 +589,16 @@ export class ImageFileDirectoryParser {
         const actualOffset = dataSlice.readOffset(valueOffset);
         const length = getFieldTypeSize(fieldType) * typeCount;
 
+        const covered = dataSlice.covers(actualOffset, length);
+        // Bytes past the end of the file are zeros made up by the source; deferred, so that only their reader fails.
+        const inFile = actualOffset + length <= (this.source.fileSize ?? Infinity);
+        const loadNow = inFile && (covered || eager) && length <= valueBytesLeft;
+        if (loadNow) {
+          valueBytesLeft -= length;
+        }
+
         // check, whether we actually cover the referenced byte range
-        if (dataSlice.covers(actualOffset, length)) {
+        if (loadNow && covered) {
           fieldValues = getValues(
             getArrayForSamples(fieldType, typeCount),
             getDataSliceReader(dataSlice, fieldType),
@@ -578,11 +608,11 @@ export class ImageFileDirectoryParser {
             actualOffset,
             isArray,
           );
-        } else if (eager) {
+        } else if (loadNow) {
           // eager evaluation: fetch the data right now
           // TODO: instead of fetching the slice right here, collect all slices and fetch them together
           // to allow conjoined requests
-          const fieldDataSlice = await this.getSlice(actualOffset, length);
+          const fieldDataSlice = await this.getTagSlice(actualOffset, length);
           fieldValues = getValues(
             getArrayForSamples(fieldType, typeCount),
             getDataSliceReader(fieldDataSlice, fieldType),
@@ -603,7 +633,7 @@ export class ImageFileDirectoryParser {
           );
         } else {
           deferredFieldValues = async () => {
-            const fieldDataSlice = await this.getSlice(actualOffset, length);
+            const fieldDataSlice = await this.getTagSlice(actualOffset, length);
             return getValues(
               getArrayForSamples(fieldType, typeCount),
               getDataSliceReader(fieldDataSlice, fieldType),
@@ -624,6 +654,12 @@ export class ImageFileDirectoryParser {
       } else if (deferredArray !== null) {
         deferredArrays.set(fieldTag, deferredArray);
       }
+    }
+    // A damaged file can list more depths than its pixels have samples; all readers take the count from this list.
+    const depths = actualizedFields.get(resolveTag('BitsPerSample'));
+    const samplesPerPixel = actualizedFields.get(resolveTag('SamplesPerPixel')) ?? 1;
+    if (depths?.length > samplesPerPixel) {
+      actualizedFields.set(resolveTag('BitsPerSample'), depths.slice(0, samplesPerPixel));
     }
     const nextIFDByteOffset = dataSlice.readOffset(
       offset + offsetSize + (entrySize * numDirEntries),

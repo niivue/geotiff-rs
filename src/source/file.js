@@ -62,7 +62,16 @@ class FileSource extends BaseSource {
   constructor(path) {
     super();
     this.path = path;
-    this.openRequest = openAsync(path, 'r');
+    /** @type {number|null} */
+    this._fileSize = null;
+    this.openRequest = openAsync(path, 'r').then((fd) => {
+      this._fileSize = fs.fstatSync(fd).size;
+      return fd;
+    });
+  }
+
+  get fileSize() {
+    return this._fileSize;
   }
 
   /**
@@ -73,17 +82,19 @@ class FileSource extends BaseSource {
   async fetchSlice(slice, _signal) {
     // TODO: use `signal`
     const fd = await this.openRequest;
-    const { buffer } = await readAsync(
+    // Only the bytes the file has, as the other local sources.
+    const length = Math.max(0, Math.min(slice.length, /** @type {number} */ (this._fileSize) - slice.offset));
+    const { bytesRead, buffer } = await readAsync(
       fd,
-      new Uint8Array(slice.length),
+      new Uint8Array(length),
       0,
-      slice.length,
+      length,
       slice.offset,
     );
     return {
-      data: buffer.buffer,
+      data: bytesRead < length ? buffer.buffer.slice(0, bytesRead) : buffer.buffer,
       offset: slice.offset,
-      length: slice.length,
+      length: bytesRead,
     };
   }
 

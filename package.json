@@ -1,10 +1,10 @@
 {
   "name": "@niivue/geotiff-rs",
-  "version": "3.1.0-rc.2",
+  "version": "3.1.0-rc.3",
   "description": "Read-only port of the geotiff.js 3.1 read API with Rust/WASM decoders (JPEG, LZW, Deflate, PackBits); writer unsupported; JPEG 2000 via a host-registered decoder",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/rordenlab/geotiff-rs.git"
+    "url": "git+https://github.com/niivue/geotiff-rs.git"
   },
   "keywords": [
     "TIFF",
