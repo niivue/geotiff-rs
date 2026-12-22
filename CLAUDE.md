@@ -15,7 +15,7 @@
 - Size (gz, standalone): JPEG page ~105 KB vs upstream ~33 KB (inlined core 74 KB); worker 64 KB (upstream 91). Next port ideas: `plan-rust.md` §9 "Residual optimizations" and the whole-port audit record.
 - M9 publish: `3.1.0-rc.0` on npm since 2026-11-10; owner publishes (`npm publish --access public --tag next`).
 - rc.2 (capped Range replies, `~/src/mono/scratch/plan-geotiff.md`): merged (PR #2), published 2026-12-15 (`latest` and `next`); results in `plan-rust.md` §9 and `audit_response.md`. NiiVue change (required with rc.2): niivue/mono PR #987 (branch `chore/geotiff-rs-rc2`, stacked on #985; retarget to main after #985 merges; worktree `~/src/mono-geotiff-cap`) (copy in gitignored `scratch/`). `test:mono`/`test:package` fail 2 on mono without it; `MONO=~/src/mono-geotiff-cap` passes. Next: bump the nv-ext-tile and demo-ext-tile pins + `bun.lock` together; offer upstream, record in `UPSTREAM`.
-- rc.3 (bounds on damaged or hostile files, branch `fix/ifd-array-limits`): awaiting the owner's publish; results in `audit_response.md`. After publish: bump the nv-ext-tile and demo-ext-tile pins + `bun.lock` in mono and rerun the hostile files (`~/src/mono/scratch/hostile-tiff`).
+- rc.3 (bounds on damaged or hostile files, branch `fix/ifd-array-limits`): published 2026-12-22; results in `audit_response.md`. Mono pins: branch `chore/geotiff-rs-rc3`.
 - Logs: upstream opportunities `~/src/geotiff.js/plan-optimize.md`; NiiVue consumer follow-ups (transparent missing tiles, vendor tile placement) in `~/src/mono/scratch/plan-tile.md` § "Deferred: TIFF via @niivue/geotiff".
 
 ## Hard rules
