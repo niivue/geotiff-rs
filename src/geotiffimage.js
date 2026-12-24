@@ -10,6 +10,7 @@ import { fromWhiteIsZero, fromBlackIsZero, fromPalette, fromCMYK, fromYCbCr, fro
 import { getDecoder, getDecoderParameters } from './compression/index.js';
 import { resample, resampleInterleaved } from './resample.js';
 import { AbortError } from './utils.js';
+import { fetchExact } from './source/fetchexact.js';
 
 /** @import {DecoderWorker, TypedArray} from "./geotiff.js" */
 /** @import {ReadRasterResult} from "./geotiff.js" */
@@ -454,10 +455,11 @@ class GeoTIFFImage {
     const offset = Number(rawOffset);
     const byteCount = Number(rawByteCount);
 
+    const nPixels = this.getBlockHeight(y) * this.getTileWidth();
+    const bytesPerPixel = (this.planarConfiguration === 2) ? this.getSampleByteSize(sample) : this.getBytesPerPixel();
+    const blockBytes = nPixels * bytesPerPixel;
     if (byteCount === 0) {
-      const nPixels = this.getBlockHeight(y) * this.getTileWidth();
-      const bytesPerPixel = (this.planarConfiguration === 2) ? this.getSampleByteSize(sample) : this.getBytesPerPixel();
-      const data = new ArrayBuffer(nPixels * bytesPerPixel);
+      const data = new ArrayBuffer(blockBytes);
       const view = this.getArrayForSample(sample, data);
       view.fill(this.getGDALNoData() || 0);
       return { x, y, sample, data };
@@ -468,7 +470,10 @@ class GeoTIFFImage {
     // resolve each request by potentially applying array normalization
       request = (async () => {
         // Fetched only on a cache miss: a cached tile needs no source read.
-        const slice = (await this.source.fetch([{ offset, length: byteCount, exact: true }], signal))[0];
+        // A block that claims more bytes than its pixels take may be damaged or hostile.
+        const slice = byteCount > blockBytes
+          ? await fetchExact(this.source, offset, byteCount, signal)
+          : (await this.source.fetch([{ offset, length: byteCount, exact: true }], signal))[0];
         let data = await poolOrDecoder.decode(slice);
         const sampleFormat = /** @type {1|2|3} */ (this.getSampleFormat());
         const bitsPerSample = this.getBitsPerSample();

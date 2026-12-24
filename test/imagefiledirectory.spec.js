@@ -1,6 +1,6 @@
 /* eslint-disable no-unused-expressions */
 import { expect } from 'chai';
-import { ImageFileDirectory } from '../src/imagefiledirectory.js';
+import { ImageFileDirectory, ImageFileDirectoryParser } from '../src/imagefiledirectory.js';
 import { fieldTypes } from '../src/globals.js';
 
 // Counter for unique test tags
@@ -50,6 +50,73 @@ async function createIFDWithDeferredArray(dataBuffer, arrayOffset, littleEndian,
 
   return { ifd, tag: testTag, source: mockSource };
 }
+
+describe('ImageFileDirectoryParser limits', () => {
+  /** Little-endian IFD at offset 0; entries are [tag, type, count, offset]. */
+  function parse(entries, source = {}, declared = entries.length) {
+    const view = new DataView(new ArrayBuffer(1024));
+    view.setUint16(0, declared, true);
+    entries.forEach(([tag, type, count, offset], i) => {
+      view.setUint16(2 + (i * 12), tag, true);
+      view.setUint16(4 + (i * 12), type, true);
+      view.setUint32(6 + (i * 12), count, true);
+      view.setUint32(10 + (i * 12), offset, true);
+    });
+    source.requested = 0;
+    source.fetch = async ([{ offset, length }]) => {
+      source.requested += length;
+      return [offset === 0 ? view.buffer : new ArrayBuffer(length)];
+    };
+    return new ImageFileDirectoryParser(source, true, false).parseFileDirectoryAt(0);
+  }
+
+  it('bounds the entries and values one IFD loads', async () => {
+    const source = {};
+    // 40,000 bytes each: BitsPerSample fits, SampleFormat no longer does, SamplesPerPixel is inline.
+    const ifd = await parse([
+      [258, fieldTypes.SHORT, 20000, 4096], [277, fieldTypes.SHORT, 1, 20000], [339, fieldTypes.SHORT, 20000, 4096],
+    ], source);
+    expect(source.requested).to.equal(1024 + 40000);
+    expect(ifd.getValue('BitsPerSample')).to.have.lengthOf(20000);
+    expect(ifd.getValue('SamplesPerPixel')).to.equal(20000);
+    expect(() => ifd.getValue('SampleFormat')).to.throw('deferred');
+    expect(await ifd.loadValue('SampleFormat')).to.have.lengthOf(20000);
+
+    // Tags sharing bytes already read count too.
+    const shared = await parse(Array.from({ length: 80 }, (_, i) => [1000 + i, fieldTypes.BYTE, 1000, 0]));
+    expect(shared.actualizedFields.size).to.equal(65);
+    expect(shared.deferredFields.size).to.equal(15);
+    await expect(parse([], {}, 65535)).to.be.rejectedWith('65535 entries');
+  });
+
+  it('holds only the entries read, whatever length a table declares', async () => {
+    const before = process.memoryUsage().arrayBuffers;
+    const ifd = await parse([[324, fieldTypes.LONG, 1 << 24, 4096]]);
+    expect(await ifd.loadValueIndexed(324, (1 << 24) - 1)).to.equal(0);
+    await expect(ifd.loadValueIndexed(324, 1 << 24)).to.be.rejectedWith(RangeError);
+    expect(process.memoryUsage().arrayBuffers - before).to.be.below(1 << 20);
+  });
+
+  it('refuses tag values past the end of the file before allocating them', async () => {
+    // 330 (SubIFDs) is read as an array, 700 (XMP) as one field.
+    const entries = [[330, fieldTypes.LONG, 1 << 22, 4096], [700, fieldTypes.BYTE, 1 << 24, 4096]];
+    for (const fileSize of [null, 1024]) {
+      const source = { fileSize };
+      const ifd = await parse(entries, source);
+      const before = process.memoryUsage().arrayBuffers;
+      source.requested = 0;
+      source.fetch = async ([{ length }]) => {
+        source.requested += length;
+        return [new ArrayBuffer(0)];
+      };
+      for (const [tag] of entries) {
+        await expect(ifd.loadValue(tag)).to.be.rejectedWith('Incomplete read');
+      }
+      expect(process.memoryUsage().arrayBuffers - before).to.be.below(1 << 20);
+      expect(source.requested > 0).to.equal(fileSize === null);
+    }
+  });
+});
 
 describe('DeferredArray (tested through IFD)', () => {
   it('should lazily load indexed values from deferred arrays', async () => {
