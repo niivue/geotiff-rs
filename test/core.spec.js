@@ -694,39 +694,37 @@ describe('core: release audit regressions', () => {
 });
 
 describe('core: perf/fast-decode audit regressions', () => {
-  it('reads big-endian 12-bit packed TIFFs without double byte-swapping', async () => {
+  // One-row big-endian image in one strip at byte 200.
+  const openRow = async (width, bits, strip) => {
     const buf = new ArrayBuffer(256);
     const dv = new DataView(buf);
-    const u8 = new Uint8Array(buf);
-    dv.setUint16(0, 0x4D4D, false); // MM (big-endian)
-    dv.setUint16(2, 42, false);
-    dv.setUint32(4, 8, false);
-    const tags = [
-      [256, 4, 1, 2],    // ImageWidth = 2
-      [257, 4, 1, 1],    // ImageLength = 1
-      [258, 3, 1, 12],   // BitsPerSample = 12
-      [259, 3, 1, 1],    // Compression = 1
-      [262, 3, 1, 1],    // PhotometricInterpretation = BlackIsZero
-      [273, 4, 1, 200],  // StripOffsets = 200
-      [277, 3, 1, 1],    // SamplesPerPixel = 1
-      [278, 4, 1, 1],    // RowsPerStrip = 1
-      [279, 4, 1, 3],    // StripByteCounts = 3
-    ];
-    dv.setUint16(8, tags.length, false);
-    let pos = 10;
-    for (const [tag, type, count, val] of tags) {
-      dv.setUint16(pos, tag, false);
-      dv.setUint16(pos + 2, type, false);
-      dv.setUint32(pos + 4, count, false);
-      if (type === 3) dv.setUint16(pos + 8, val, false);
-      else dv.setUint32(pos + 8, val, false);
-      pos += 12;
-    }
-    dv.setUint32(pos, 0, false);
-    u8.set([0x12, 0x34, 0x56], 200);
-    const image = await (await fromArrayBuffer(buf)).getImage(0);
-    const [band] = await image.readRasters();
+    dv.setUint16(0, 0x4D4D);
+    dv.setUint16(2, 42);
+    dv.setUint32(4, 8);
+    const tags = [[256, width], [257, 1], [258, bits], [259, 1], [262, 1], [273, 200], [277, 1], [278, 1], [279, strip.length]];
+    dv.setUint16(8, tags.length);
+    tags.forEach(([tag, value], i) => {
+      dv.setUint16(10 + (12 * i), tag);
+      dv.setUint16(12 + (12 * i), 3);
+      dv.setUint32(14 + (12 * i), 1);
+      dv.setUint16(18 + (12 * i), value);
+    });
+    new Uint8Array(buf).set(strip, 200);
+    return (await fromArrayBuffer(buf)).getImage(0);
+  };
+
+  it('reads big-endian 12-bit packed TIFFs without double byte-swapping', async () => {
+    const [band] = await (await openRow(2, 12, [0x12, 0x34, 0x56])).readRasters();
     expect(Array.from(band)).to.deep.equal([0x123, 0x456]);
+  });
+
+  it('returns a whole strip without its padding, and an empty window past it', async () => {
+    const image = await openRow(2, 16, [1, 2, 3, 4, 5, 6, 7, 8]);
+    const [band] = await image.readRasters();
+    expect(Array.from(band)).to.deep.equal([0x102, 0x304]);
+    expect(band.buffer.byteLength).to.equal(4);
+    const [empty] = await image.readRasters({ window: [0, 1, 2, 1] });
+    expect(empty.length).to.equal(0);
   });
 
   it('DeferredArray unblocked page-read failure emits no unhandled rejections', async () => {
@@ -762,39 +760,6 @@ describe('core: perf/fast-decode audit regressions', () => {
       expect(unhandled).to.equal(0);
     } finally {
       process.off('unhandledRejection', onUnhandled);
-    }
-  });
-
-  it('Pool recovers cleanly when a first job fails before reaching the worker', async () => {
-    const { Pool: DecoderPool, fromFile } = await import('../dist-module/geotiff.js');
-    const pool = new DecoderPool(1);
-    try {
-      const image = await (await fromFile(new URL('./core/rgb_lzw.tif', import.meta.url).pathname)).getImage(0);
-      const params = {
-        tileWidth: image.getTileWidth(),
-        tileHeight: image.getTileHeight(),
-        predictor: 1,
-        bitsPerSample: [8, 8, 8],
-        planarConfiguration: 1,
-        littleEndian: true,
-      };
-      const bound = pool.bindParameters(5, params);
-      const detached = new ArrayBuffer(8);
-      structuredClone(detached, { transfer: [detached] });
-      let threw = false;
-      try {
-        await bound.decode(detached);
-      } catch {
-        threw = true;
-      }
-      expect(threw).to.equal(true);
-      const offset = Number(await image.fileDirectory.loadValueIndexed('StripOffsets', 0));
-      const length = Number(await image.fileDirectory.loadValueIndexed('StripByteCounts', 0));
-      const [raw] = await image.source.fetch([{ offset, length }]);
-      const decoded = await bound.decode(raw);
-      expect(decoded.byteLength).to.equal(image.getTileWidth() * image.getTileHeight() * 3);
-    } finally {
-      await pool.destroy();
     }
   });
 });

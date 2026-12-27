@@ -286,7 +286,8 @@ class DeferredArray {
           this.pagePromises.set(pageStart, pagePromise);
         }
         await pagePromise;
-        return /** @type {number|bigint} */ (this.values.get(index));
+        // A loadAll that finished meanwhile has cleared `values`.
+        return /** @type {number|bigint} */ (this.allValues ? this.allValues[index] : this.values.get(index));
       }
       if (!this.fetchIndexPromises.has(index)) {
         const fetchPromise = fetchExact(this.source, offset, this.itemSize).then((data) => {

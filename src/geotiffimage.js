@@ -1025,16 +1025,17 @@ class GeoTIFFImage {
       && imageWindowWidth === tileWidth) {
       const tx = imageWindow[0] / tileWidth;
       const ty = imageWindow[1] / tileHeight;
-      if (imageWindowHeight === this.getBlockHeight(ty)) {
+      if (imageWindowHeight > 0 && imageWindowHeight === this.getBlockHeight(ty)) {
         const bitsPerSample = this.fileDirectory.getValue('BitsPerSample') || [8];
         const sampleBits = bitsPerSample[0];
         const sampleFormat = /** @type {1|2|3} */ (this.getSampleFormat(samples[0]));
-        const littleEndian = this.littleEndian || needsNormalization(sampleFormat, sampleBits);
+        const SourceArray = /** @type {any} */ (this.getArrayForSample(samples[0], 0).constructor);
+        const { littleEndian } = this;
         const swapBytes = littleEndian !== HOST_LITTLE_ENDIAN && (sampleBits === 16 || sampleBits === 32);
         const uniform = Array.from(bitsPerSample).every((b) => b === sampleBits)
           && samples.every((s) => this.getSampleFormat(s) === sampleFormat)
           && !needsNormalization(sampleFormat, sampleBits)
-          && !(sampleFormat === 3 && sampleBits === 16)
+          && SourceArray.BYTES_PER_ELEMENT * 8 === sampleBits
           && (littleEndian === HOST_LITTLE_ENDIAN || sampleBits === 8 || swapBytes);
         const directPlanar1 = this.planarConfiguration === 1 && (
           (interleave && samples.length === samplesPerPixel && samples.every((s, i) => s === i))
@@ -1045,16 +1046,17 @@ class GeoTIFFImage {
           const tileSample = this.planarConfiguration === 2 ? samples[0] : 0;
           const tile = await this.getTileOrStrip(tx, ty, tileSample, poolOrDecoder, signal);
           const expectedElems = numPixels * (this.planarConfiguration === 2 ? 1 : samples.length);
-          const proto = this.getArrayForSample(samples[0], 0);
-          const SourceArray = /** @type {any} */ (proto.constructor);
           const expectedBytes = expectedElems * SourceArray.BYTES_PER_ELEMENT;
           if (tile.data.byteLength >= expectedBytes) {
+            // Padding past the pixels is cut, not kept alive by the view.
+            const data = /** @type {ArrayBuffer} */ (
+              tile.data.byteLength === expectedBytes ? tile.data : tile.data.slice(0, expectedBytes));
             if (swapBytes) {
               const ViewArray = sampleBits === 16 ? Uint16Array : Uint32Array;
-              const view = new ViewArray(/** @type {ArrayBuffer} */ (tile.data), 0, expectedElems);
+              const view = new ViewArray(data);
               copySwapped(view, 0, view, 0, expectedElems, sampleBits);
             }
-            const arr = new SourceArray(tile.data, 0, expectedElems);
+            const arr = new SourceArray(data);
             /** @type {ReadRasterResult} */
             const out = interleave ? arr : [arr];
             out.width = imageWindowWidth;
