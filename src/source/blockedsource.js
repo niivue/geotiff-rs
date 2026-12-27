@@ -1,5 +1,5 @@
 import QuickLRU from 'quick-lru';
-import { AbortError, AggregateError, wait, zip } from '../utils.js';
+import { AbortError, AggregateError, zip } from '../utils.js';
 import { BaseSource } from './basesource.js';
 
 class Block {
@@ -44,11 +44,13 @@ export class BlockedSource extends BaseSource {
    * @param {Object} options
    * @param {number} [options.blockSize=65536] Block size.
    * @param {number} [options.cacheSize=100] The number of blocks to cache.
+   * @param {number} [options.maxGap=0] Maximum byte gap between blocks to merge into one range request.
    */
-  constructor(source, { blockSize = 65536, cacheSize = 100 } = {}) {
+  constructor(source, { blockSize = 65536, cacheSize = 100, maxGap = 0 } = {}) {
     super();
     this.source = source;
     this.blockSize = blockSize;
+    this.maxGap = maxGap;
 
     /** @type {Map<number, number>} active fetch refcounts per blockId */
     this.pinnedBlockCounts = new Map();
@@ -140,8 +142,8 @@ export class BlockedSource extends BaseSource {
 
       const missingRequests = [];
       if (missingBlockIds.length > 0) {
-        // allow additional block requests to accumulate
-        await wait();
+        // Coalesce concurrent fetches queued in the same microtask turn without a timer delay.
+        await Promise.resolve();
         this.fetchBlocks(signal);
 
         // Gather all of the new requests that this fetch call is contributing to `fetch`.
@@ -271,14 +273,15 @@ export class BlockedSource extends BaseSource {
     let lastBlockId = null;
     const groups = [];
 
+    const maxGapBlocks = this.maxGap > 0 ? Math.floor(this.maxGap / this.blockSize) : 0;
     for (const blockId of sortedBlockIds) {
-      if (lastBlockId === null || lastBlockId + 1 === blockId) {
+      if (lastBlockId === null || blockId - lastBlockId - 1 <= maxGapBlocks) {
         current.push(blockId);
         lastBlockId = blockId;
       } else {
         groups.push(new BlockGroup(
           current[0] * this.blockSize,
-          current.length * this.blockSize,
+          (current[current.length - 1] - current[0] + 1) * this.blockSize,
           current,
         ));
         current = [blockId];
@@ -288,7 +291,7 @@ export class BlockedSource extends BaseSource {
 
     groups.push(new BlockGroup(
       current[0] * this.blockSize,
-      current.length * this.blockSize,
+      (current[current.length - 1] - current[0] + 1) * this.blockSize,
       current,
     ));
 
