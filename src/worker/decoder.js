@@ -16,9 +16,12 @@ worker.addEventListener('message', async (e) => {
   try {
     let decoderPromise = paramId ? decoders.get(paramId) : undefined;
     if (!decoderPromise) {
+      if (decoderParameters === undefined) {
+        throw new Error('Missing decoder parameters');
+      }
       decoderPromise = getDecoder(compression, decoderParameters);
       if (paramId) {
-        if (decoders.size >= 64) {
+        if (decoders.size >= 128) {
           decoders.delete(/** @type {number} */ (decoders.keys().next().value));
         }
         decoders.set(paramId, decoderPromise);

@@ -82,10 +82,15 @@ class WorkerWrapper {
     });
 
     this.jobs.set(jobId, { resolve, reject });
-    if (transferables) {
-      this.worker.postMessage({ ...message, jobId }, transferables);
-    } else {
-      this.worker.postMessage({ ...message, jobId });
+    try {
+      if (transferables) {
+        this.worker.postMessage({ ...message, jobId }, transferables);
+      } else {
+        this.worker.postMessage({ ...message, jobId });
+      }
+    } catch (error) {
+      this.jobs.delete(jobId);
+      throw error;
     }
     return promise;
   }
@@ -210,21 +215,18 @@ class Pool {
           const workerWrapper = live.reduce((a, b) => {
             return a.getJobCount() < b.getJobCount() ? a : b;
           });
-          let msg;
-          if (paramId && workerWrapper.knownParams.has(paramId)) {
-            msg = { paramId, buffer };
-          } else {
-            if (paramId) {
-              if (workerWrapper.knownParams.size >= 64) {
-                workerWrapper.knownParams.delete(/** @type {number} */ (workerWrapper.knownParams.values().next().value));
-              }
-              workerWrapper.knownParams.add(paramId);
-            }
-            msg = paramId
-              ? { paramId, compression, decoderParameters, buffer }
-              : { compression, decoderParameters, buffer };
-          }
+          const known = Boolean(paramId && workerWrapper.knownParams.has(paramId));
+          const msg = known
+            ? { paramId, buffer }
+            : (paramId ? { paramId, compression, decoderParameters, buffer } : { compression, decoderParameters, buffer });
           const { decoded } = await workerWrapper.submitJob(msg, [buffer]);
+          // Record paramId only after the worker succeeds with the full parameters.
+          if (paramId && !known) {
+            if (workerWrapper.knownParams.size >= 64) {
+              workerWrapper.knownParams.delete(/** @type {number} */ (workerWrapper.knownParams.values().next().value));
+            }
+            workerWrapper.knownParams.add(paramId);
+          }
           return decoded;
         } else {
           const decoder = await getDecoder(compression, decoderParameters);

@@ -197,6 +197,8 @@ class DeferredArray {
     /** @type {import('./geotiff.js').TypedArray|Array<number>|null} */
     this.allValues = null;
     this.fetchIndexPromises = new Map();
+    /** @type {Map<number, Promise<void>>} */
+    this.pagePromises = new Map();
     this.fullFetchPromise = null;
   }
 
@@ -261,35 +263,32 @@ class DeferredArray {
     const offset = this.arrayOffset + (index * this.itemSize);
 
     if (!this.values.has(index)) {
-      if (!this.fetchIndexPromises.has(index)) {
-        const { fileSize } = this.source;
-        const pageElems = Math.max(1, Math.floor(4096 / this.itemSize));
-        const pageStart = Math.floor(index / pageElems) * pageElems;
-        const pageCount = Math.min(pageElems, this.length - pageStart);
-        const pageOffset = this.arrayOffset + (pageStart * this.itemSize);
-        const pageLen = pageCount * this.itemSize;
-        // Unblocked local sources (File/Blob/ArrayBuffer) lack a block cache:
-        // read a 4 KiB page of entries at once when safely inside the file.
-        if (!('blockSize' in this.source) && fileSize !== null && pageCount > 1 && pageOffset + pageLen <= fileSize) {
-          const fetchPromise = fetchExact(this.source, pageOffset, pageLen).then((data) => {
+      const { fileSize } = this.source;
+      const pageElems = Math.max(1, Math.floor(4096 / this.itemSize));
+      const pageStart = Math.floor(index / pageElems) * pageElems;
+      const pageCount = Math.min(pageElems, this.length - pageStart);
+      const pageOffset = this.arrayOffset + (pageStart * this.itemSize);
+      const pageLen = pageCount * this.itemSize;
+      // Unblocked local sources (File/Blob/ArrayBuffer) lack a block cache:
+      // share one 4 KiB page read per pageStart when safely inside the file.
+      if (!('blockSize' in this.source) && fileSize !== null && pageCount > 1 && pageOffset + pageLen <= fileSize) {
+        let pagePromise = this.pagePromises.get(pageStart);
+        if (!pagePromise) {
+          pagePromise = fetchExact(this.source, pageOffset, pageLen).then((data) => {
             const dataSlice = new DataSlice(data, pageOffset, this.littleEndian, this.bigTiff);
             const readMethod = getDataSliceReader(dataSlice, this.fieldType);
             for (let k = 0; k < pageCount; ++k) {
               this.values.set(pageStart + k, readMethod.call(dataSlice, pageOffset + (k * this.itemSize)));
             }
-            return /** @type {number|bigint} */ (this.values.get(index));
           }).finally(() => {
-            for (let k = 0; k < pageCount; ++k) {
-              this.fetchIndexPromises.delete(pageStart + k);
-            }
+            this.pagePromises.delete(pageStart);
           });
-          for (let k = 0; k < pageCount; ++k) {
-            if (!this.values.has(pageStart + k)) {
-              this.fetchIndexPromises.set(pageStart + k, fetchPromise.then(() => /** @type {number|bigint} */ (this.values.get(pageStart + k))));
-            }
-          }
-          return fetchPromise;
+          this.pagePromises.set(pageStart, pagePromise);
         }
+        await pagePromise;
+        return /** @type {number|bigint} */ (this.values.get(index));
+      }
+      if (!this.fetchIndexPromises.has(index)) {
         const fetchPromise = fetchExact(this.source, offset, this.itemSize).then((data) => {
           const dataSlice = new DataSlice(
             data,

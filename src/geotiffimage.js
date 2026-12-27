@@ -679,14 +679,17 @@ class GeoTIFFImage {
     const bitsPerSample = this.fileDirectory.getValue('BitsPerSample') || [8];
     const sampleBits = bitsPerSample[0];
     const sampleBytes0 = this.getSampleByteSize(0);
+    const normalized = needsNormalization(/** @type {1|2|3} */ (this.getSampleFormat(samples[0])), sampleBits);
+    // normalizeArray writes unpacked samples in host byte order, whatever the file's byte order.
+    const dataLittleEndian = normalized ? HOST_LITTLE_ENDIAN : littleEndian;
     const SourceArray = /** @type {any} */ (
       interleave ? valueArrays : /** @type {TypedArray[]} */ (valueArrays)[0]).constructor;
-    const swapBytes = littleEndian !== HOST_LITTLE_ENDIAN && (sampleBytes0 === 2 || sampleBytes0 === 4);
+    const swapBytes = dataLittleEndian !== HOST_LITTLE_ENDIAN && (sampleBytes0 === 2 || sampleBytes0 === 4);
     const fastCopy = Array.from(bitsPerSample).every((b) => b === sampleBits)
       && samples.every((s) => this.getSampleFormat(s) === this.getSampleFormat(samples[0]))
       && SourceArray.BYTES_PER_ELEMENT === sampleBytes0
       && this.getArrayForSample(samples[0], 0).constructor === SourceArray
-      && (littleEndian === HOST_LITTLE_ENDIAN || sampleBytes0 === 1 || swapBytes);
+      && (dataLittleEndian === HOST_LITTLE_ENDIAN || sampleBytes0 === 1 || swapBytes);
     const ViewArray = swapBytes ? (sampleBytes0 === 2 ? Uint16Array : Uint32Array) : SourceArray;
     const dstView = (/** @type {TypedArray} */ a) => (
       swapBytes ? new ViewArray(a.buffer, a.byteOffset, a.length) : a
@@ -725,7 +728,7 @@ class GeoTIFFImage {
         for (let y = b.y0; y < b.ymax; ++y) {
           for (let x = b.x0; x < b.xmax; ++x) {
             const pixelOffset = ((y * tileWidth) + x) * pixelStride;
-            const value = reader.call(dataView, pixelOffset + sampleOffset, littleEndian);
+            const value = reader.call(dataView, pixelOffset + sampleOffset, dataLittleEndian);
             if (interleave) {
               const windowCoordinate = ((y + b.dy) * windowWidth * n)
                 + ((x + b.firstCol - imageWindow[0]) * n) + si;
@@ -757,7 +760,7 @@ class GeoTIFFImage {
                   const srcRow = ((y * tileWidth) + b.x0) * samplesPerPixel;
                   const dstRow = (((y + b.dy) * windowWidth) + b.dstX) * samplesPerPixel;
                   if (swapBytes) {
-                    copySwapped(dst, dstRow, src, srcRow, rowCount, sampleBits);
+                    copySwapped(dst, dstRow, src, srcRow, rowCount, sampleBytes0 * 8);
                   } else {
                     dst.set(src.subarray(srcRow, srcRow + rowCount), dstRow);
                   }
@@ -782,11 +785,11 @@ class GeoTIFFImage {
                   for (let si = 0; si < n; ++si) {
                     const dst = dsts[si];
                     if (swapBytes && samplesPerPixel === 1) {
-                      copySwapped(dst, dstRow, src, srcRow, count, sampleBits);
+                      copySwapped(dst, dstRow, src, srcRow, count, sampleBytes0 * 8);
                     } else if (swapBytes) {
                       for (let k = 0, i = srcRow + samples[si]; k < count; ++k, i += samplesPerPixel) {
                         const v = src[i];
-                        dst[dstRow + k] = sampleBits === 16
+                        dst[dstRow + k] = sampleBytes0 === 2
                           ? ((v & 0xff) << 8) | (v >>> 8)
                           : ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
                       }
@@ -806,7 +809,7 @@ class GeoTIFFImage {
                     if (swapBytes) {
                       for (let k = 0, i = srcRow + samples[si], j = dstRow + si; k < count; ++k, i += samplesPerPixel, j += n) {
                         const v = src[i];
-                        dst[j] = sampleBits === 16
+                        dst[j] = sampleBytes0 === 2
                           ? ((v & 0xff) << 8) | (v >>> 8)
                           : ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
                       }
@@ -842,7 +845,7 @@ class GeoTIFFImage {
                     const srcRow = (y * tileWidth) + b.x0;
                     const dstRow = ((y + b.dy) * windowWidth) + b.dstX;
                     if (swapBytes) {
-                      copySwapped(dst, dstRow, src, srcRow, count, sampleBits);
+                      copySwapped(dst, dstRow, src, srcRow, count, sampleBytes0 * 8);
                     } else {
                       dst.set(src.subarray(srcRow, srcRow + count), dstRow);
                     }
@@ -854,7 +857,7 @@ class GeoTIFFImage {
                     if (swapBytes) {
                       for (let k = 0, j = dstRow + si; k < count; ++k, j += n) {
                         const v = src[srcRow + k];
-                        dst[j] = sampleBits === 16
+                        dst[j] = sampleBytes0 === 2
                           ? ((v & 0xff) << 8) | (v >>> 8)
                           : ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
                       }

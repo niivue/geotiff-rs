@@ -149,6 +149,7 @@ export { ImageFileDirectory } from './imagefiledirectory.js';
  * @property {boolean} [forceXHR=false] When the Fetch API would be used, force using XMLHttpRequest instead.
  * @property {number} [blockSize=65536] Block size for a BlockedSource. Set to `null` to disable blocking and caching.
  * @property {number} [cacheSize=100] The number of blocks to cache.
+ * @property {number} [maxGap=0] Maximum byte gap between blocks to merge into one range request.
  */
 
 // geotiff 3.0.x exported these names; NiiVue's nv-ext-tile imports them.
