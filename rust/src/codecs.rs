@@ -20,14 +20,6 @@ pub fn decode_into(compression: u32, input: &[u8], out: &mut [u8], cap: usize) -
     }
 }
 
-/// Decodes `input` (TIFF Compression tag value) into at most `max_len` bytes.
-pub fn decode(compression: u32, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
-    let mut out = vec![0u8; max_len + SLACK];
-    let len = decode_into(compression, input, &mut out, max_len)?;
-    out.truncate(len);
-    Ok(out)
-}
-
 /// Bytes past the output cap that decoders may overwrite with whole-word copies.
 pub const SLACK: usize = 16;
 
@@ -227,6 +219,13 @@ pub fn apply_predictor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode(compression: u32, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0u8; max_len + SLACK];
+        let len = decode_into(compression, input, &mut out, max_len)?;
+        out.truncate(len);
+        Ok(out)
+    }
 
     #[test]
     fn packbits_matches_the_tiff_spec_example() {

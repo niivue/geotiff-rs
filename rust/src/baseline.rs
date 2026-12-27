@@ -460,7 +460,6 @@ impl Baseline {
         self.read_planes(input, at, &mut frame, &quant)?;
 
         let (w, h, n) = (frame.width, frame.height, frame.n);
-        // `reserve` and `resize` write only what earlier tiles have not.
         if out.len() < w * h * n {
             out.resize(w * h * n, 0);
         }

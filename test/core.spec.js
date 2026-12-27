@@ -727,39 +727,44 @@ describe('core: perf/fast-decode audit regressions', () => {
     expect(empty.length).to.equal(0);
   });
 
-  it('DeferredArray unblocked page-read failure emits no unhandled rejections', async () => {
+  it('reads the entries of a deferred array a page at a time from a local source', async () => {
     const { ImageFileDirectoryParser } = await import('../dist-module/imagefiledirectory.js');
-    const { BaseSource } = await import('../dist-module/source/basesource.js');
-    const header = new ArrayBuffer(128);
-    const dv = new DataView(header);
+    const { makeFileReaderSource } = await import('../dist-module/source/filereader.js');
+    const dv = new DataView(new ArrayBuffer(1400));
     dv.setUint16(0, 1, true);
     dv.setUint16(2, 273, true); // StripOffsets
-    dv.setUint16(4, 4, true);   // LONG
-    dv.setUint32(6, 100, true); // count = 100
+    dv.setUint16(4, 4, true); // LONG
+    dv.setUint32(6, 100, true);
     dv.setUint32(10, 1000, true);
-    class FailingArraySource extends BaseSource {
-      get fileSize() { return 10000; }
-      async fetchSlice(slice) {
-        if (slice.offset >= 1000) throw new Error('disk error');
-        return { data: header.slice(slice.offset, slice.offset + slice.length), offset: slice.offset, length: slice.length };
-      }
+    for (let i = 0; i < 100; ++i) {
+      dv.setUint32(1000 + (4 * i), i, true);
     }
-    const ifd = await new ImageFileDirectoryParser(new FailingArraySource(), true, false).parseFileDirectoryAt(0);
-    let unhandled = 0;
-    const onUnhandled = () => { unhandled++; };
-    process.on('unhandledRejection', onUnhandled);
-    try {
-      let failed = false;
-      try {
-        await ifd.loadValueIndexed('StripOffsets', 0);
-      } catch {
-        failed = true;
-      }
-      await new Promise((r) => setTimeout(r, 20));
-      expect(failed).to.equal(true);
-      expect(unhandled).to.equal(0);
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
+    const source = makeFileReaderSource(new Blob([dv.buffer]));
+    const ifd = await new ImageFileDirectoryParser(source, true, false).parseFileDirectoryAt(0);
+    expect(await ifd.loadValueIndexed('StripOffsets', 7)).to.equal(7);
+    source.fetch = () => { throw new Error('read again'); };
+    expect(await ifd.loadValueIndexed('StripOffsets', 99)).to.equal(99);
+  });
+
+  it('does not swap the bytes of a buffer the source keeps', async () => {
+    const dv = new DataView(new ArrayBuffer(130));
+    dv.setUint32(0, 0x4D4D002A);
+    dv.setUint32(4, 8);
+    const tags = [[256, 2], [257, 2], [258, 16], [259, 1], [262, 1], [273, 122], [277, 1], [278, 2], [279, 8]];
+    dv.setUint16(8, tags.length);
+    tags.forEach(([tag, value], i) => {
+      dv.setUint16(10 + (12 * i), tag);
+      dv.setUint16(12 + (12 * i), 4);
+      dv.setUint32(14 + (12 * i), 1);
+      dv.setUint32(18 + (12 * i), value);
+    });
+    [1, 2, 3, 4].forEach((v, i) => dv.setUint16(122 + (2 * i), v));
+    const image = await (await fromArrayBuffer(dv.buffer)).getImage();
+    const kept = dv.buffer.slice(122);
+    image.source = { fetch: async () => [kept] };
+    for (let read = 0; read < 2; ++read) {
+      const [samples] = await image.readRasters();
+      expect(Array.from(samples)).to.deep.equal([1, 2, 3, 4]);
     }
   });
 });

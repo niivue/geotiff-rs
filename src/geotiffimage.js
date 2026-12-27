@@ -673,7 +673,7 @@ class GeoTIFFImage {
 
     // Fast path, decided once per read: pixels whose samples all share one
     // byte-aligned stored type, read into an output array of exactly that type
-    // (not merely the same width), in little-endian (or single-byte) order,
+    // (not merely the same width), in either byte order for 16 and 32 bits,
     // copy through typed-array views. Anything else, and any decoded block too
     // short for the window, takes the per-sample DataView loop below (which
     // throws on short blocks, as upstream).
@@ -976,7 +976,7 @@ class GeoTIFFImage {
     const imageWidth = this.getWidth();
     const imageHeight = this.getHeight();
     const noResample = (!width || width === imageWindowWidth) && (!height || height === imageWindowHeight);
-    if (this.tiles === null && noResample && tileWidth > 0 && tileHeight > 0
+    if (this.tiles === null && noResample
       && imageWindow[0] >= 0 && imageWindow[1] >= 0
       && imageWindow[2] <= imageWidth && imageWindow[3] <= imageHeight
       && imageWindow[0] % tileWidth === 0 && imageWindow[1] % tileHeight === 0
@@ -992,23 +992,19 @@ class GeoTIFFImage {
         const swapBytes = littleEndian !== HOST_LITTLE_ENDIAN && (sampleBits === 16 || sampleBits === 32);
         const uniform = Array.from(bitsPerSample).every((b) => b === sampleBits)
           && samples.every((s) => this.getSampleFormat(s) === sampleFormat)
-          && !needsNormalization(sampleFormat, sampleBits)
           && SourceArray.BYTES_PER_ELEMENT * 8 === sampleBits
           && (littleEndian === HOST_LITTLE_ENDIAN || sampleBits === 8 || swapBytes);
-        const directPlanar1 = this.planarConfiguration === 1 && (
-          (interleave && samples.length === samplesPerPixel && samples.every((s, i) => s === i))
-          || (!interleave && samples.length === 1 && samplesPerPixel === 1 && samples[0] === 0)
-        );
-        const directPlanar2 = this.planarConfiguration === 2 && !interleave && samples.length === 1;
-        if (uniform && (directPlanar1 || directPlanar2)) {
-          const tileSample = this.planarConfiguration === 2 ? samples[0] : 0;
-          const tile = await this.getTileOrStrip(tx, ty, tileSample, poolOrDecoder, signal);
-          const expectedElems = numPixels * (this.planarConfiguration === 2 ? 1 : samples.length);
+        const direct = this.planarConfiguration === 2
+          ? !interleave && samples.length === 1
+          : (interleave || samples.length === 1) && samples.length === samplesPerPixel && samples.every((s, i) => s === i);
+        if (uniform && direct) {
+          const tile = await this.getTileOrStrip(tx, ty, samples[0], poolOrDecoder, signal);
+          const expectedElems = numPixels * samples.length;
           const expectedBytes = expectedElems * SourceArray.BYTES_PER_ELEMENT;
           if (tile.data.byteLength >= expectedBytes) {
-            // Padding past the pixels is cut, not kept alive by the view.
+            // Padding past the pixels is cut, not kept alive by the view. Raw data may be the source's own buffer.
             const data = /** @type {ArrayBuffer} */ (
-              tile.data.byteLength === expectedBytes ? tile.data : tile.data.slice(0, expectedBytes));
+              compression !== 1 && tile.data.byteLength === expectedBytes ? tile.data : tile.data.slice(0, expectedBytes));
             if (swapBytes) {
               const ViewArray = sampleBits === 16 ? Uint16Array : Uint32Array;
               const view = new ViewArray(data);

@@ -2,6 +2,16 @@ import QuickLRU from 'quick-lru';
 import { AbortError, AggregateError, zip } from '../utils.js';
 import { BaseSource } from './basesource.js';
 
+/** Resolves in the next task: `setTimeout` without its clamp (up to 4 ms). */
+const nextTask = () => new Promise((resolve) => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => {
+    port1.close();
+    resolve(undefined);
+  };
+  port2.postMessage(0);
+});
+
 class Block {
   /**
    *
@@ -125,7 +135,7 @@ export class BlockedSource extends BaseSource {
       this.pinnedBlockCounts.set(blockId, (this.pinnedBlockCounts.get(blockId) || 0) + 1);
     }
     try {
-      // Fast path: every block is already cached (skip the macrotask coalescing timer).
+      // Fast path: every block is already cached.
       if (missingBlockIds.length === 0 && blockRequests.length === 0) {
         if (signal && signal.aborted) {
           throw new AbortError('Request was aborted');
@@ -140,8 +150,8 @@ export class BlockedSource extends BaseSource {
 
       const missingRequests = [];
       if (missingBlockIds.length > 0) {
-        // Coalesce concurrent fetches queued in the same microtask turn without a timer delay.
-        await Promise.resolve();
+        // allow additional block requests to accumulate
+        await nextTask();
         this.fetchBlocks(signal);
 
         // Gather all of the new requests that this fetch call is contributing to `fetch`.
