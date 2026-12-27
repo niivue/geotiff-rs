@@ -3,91 +3,66 @@
 //! truncated there (as libtiff reads only what it needs), so a decompression
 //! bomb allocates at most one tile.
 
+use std::mem::MaybeUninit;
+
 use zlib_rs::{decompress_slice, InflateConfig, ReturnCode};
 
 use crate::Error;
 
-/// Decodes `input` (TIFF Compression tag value) into `out`, returning bytes written.
-pub fn decode_into(compression: u32, input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+/// Decodes `input` (TIFF Compression tag value) into the first `cap` bytes of
+/// `out`, which is at least `SLACK` longer. Returns the bytes written.
+pub fn decode_into(compression: u32, input: &[u8], out: &mut [u8], cap: usize) -> Result<usize, Error> {
     match compression {
-        5 => lzw(input, out),
-        8 | 32946 => inflate(input, out),
-        32773 => Ok(packbits(input, out)),
+        5 => lzw(input, out, cap),
+        8 | 32946 => inflate(input, &mut out[..cap]),
+        32773 => Ok(packbits(input, &mut out[..cap])),
         _ => Err(Error::Unsupported),
     }
 }
 
 /// Decodes `input` (TIFF Compression tag value) into at most `max_len` bytes.
 pub fn decode(compression: u32, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
-    let mut out = vec![0u8; max_len];
-    let len = decode_into(compression, input, &mut out)?;
+    let mut out = vec![0u8; max_len + SLACK];
+    let len = decode_into(compression, input, &mut out, max_len)?;
     out.truncate(len);
     Ok(out)
 }
 
+/// Bytes past the output cap that decoders may overwrite with whole-word copies.
+pub const SLACK: usize = 16;
+
+/// `head`: the string's first 8 bytes; the whole string is at `start` in the output.
 #[derive(Clone, Copy)]
-#[repr(C)]
 struct LzwEntry {
-    prefix: u16,
-    length: u16,
-    suffix: u8,
-    first: u8,
-    _pad: u16,
+    head: u64,
+    start: u32,
+    len: u32,
 }
 
-const EMPTY_LZW: LzwEntry = LzwEntry { prefix: 0, length: 0, suffix: 0, first: 0, _pad: 0 };
-
-fn init_literals(table: &mut [LzwEntry; 4096]) {
-    for i in 0..256 {
-        table[i] = LzwEntry { prefix: 0, length: 1, suffix: i as u8, first: i as u8, _pad: 0 };
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-static mut LZW_TABLE: [LzwEntry; 4096] = [EMPTY_LZW; 4096];
-
-/// TIFF 6.0 MSB-first 8-bit LZW decoder with early code-size switch.
-fn lzw(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+/// TIFF 6.0 MSB-first 8-bit LZW decoder with early code-size switch. Every
+/// string is a run of earlier output, so it is copied by words, not by walking
+/// prefixes. Writes up to `SLACK` bytes past `cap`; `out` must hold them.
+fn lzw(input: &[u8], out: &mut [u8], cap: usize) -> Result<usize, Error> {
     const CLEAR: usize = 256;
     const EOI: usize = 257;
-    const NO_CODE: usize = usize::MAX;
 
-    // SAFETY: single-threaded WASM (in native `cargo test`, use a local table for parallel tests).
-    #[cfg(target_arch = "wasm32")]
-    let table = unsafe {
-        let t = &mut *std::ptr::addr_of_mut!(LZW_TABLE);
-        if t[0].length == 0 {
-            init_literals(t);
-        }
-        t
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut local_table = [EMPTY_LZW; 4096];
-    #[cfg(not(target_arch = "wasm32"))]
-    let table = {
-        init_literals(&mut local_table);
-        &mut local_table
-    };
+    assert!(out.len() >= cap + SLACK);
+    // Uninitialized past the literals: zeroing 64 KB costs as much as a small strip.
+    let mut table = [MaybeUninit::<LzwEntry>::uninit(); 4096];
+    for (i, entry) in table.iter_mut().take(EOI + 1).enumerate() {
+        entry.write(LzwEntry { head: i as u64, start: 0, len: 1 });
+    }
+    let dst = out.as_mut_ptr();
+    let (mut bits, mut nbits, mut in_pos) = (0u64, 0u32, 0usize); // `bits` is left-aligned
+    let (mut width, mut next_code, mut written) = (9u32, 258usize, 0usize);
+    let mut prev: Option<LzwEntry> = None; // none since the last Clear
 
-    let mut bits: u64 = 0;
-    let mut nbits: u32 = 0;
-    let mut in_pos: usize = 0;
-    let mut written: usize = 0;
-
-    let mut width: u32 = 9;
-    let mut next_code: usize = 258;
-    let mut prev_code: usize = NO_CODE;
-    let out_len = out.len();
-
-    while written < out_len {
+    while written < cap {
         if nbits < width {
-            if in_pos + 8 <= input.len() {
-                let chunk = u64::from_be_bytes(input[in_pos..in_pos + 8].try_into().unwrap());
-                bits |= chunk >> nbits;
-                let consume = (64 - nbits) >> 3;
-                in_pos += consume as usize;
-                nbits += consume * 8;
-                bits &= !0u64 << (64 - nbits);
+            if let Some(chunk) = input.get(in_pos..in_pos + 8) {
+                bits |= u64::from_be_bytes(chunk.try_into().unwrap()) >> nbits;
+                in_pos += ((63 - nbits) >> 3) as usize;
+                nbits |= 56;
             } else {
                 while nbits <= 56 && in_pos < input.len() {
                     bits |= (input[in_pos] as u64) << (56 - nbits);
@@ -99,90 +74,60 @@ fn lzw(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
                 }
             }
         }
-
         let code = (bits >> (64 - width)) as usize;
         bits <<= width;
         nbits -= width;
 
-        if code == EOI {
-            break;
-        }
-        if code == CLEAR {
-            width = 9;
-            next_code = 258;
-            prev_code = NO_CODE;
-            continue;
-        }
-
-        let first_byte: u8;
-        if code < 256 {
-            first_byte = code as u8;
-            out[written] = first_byte;
-            written += 1;
-        } else {
-            let (mut c, str_len, extra) = if code < next_code {
-                (code, table[code].length as usize, None)
-            } else if code == next_code && prev_code != NO_CODE {
-                let pe = table[prev_code];
-                (prev_code, pe.length as usize + 1, Some(pe.first))
-            } else {
-                return Err(Error::Malformed);
-            };
-            first_byte = table[c].first;
-            let end = written + str_len;
-            if end <= out_len {
-                let mut pos = end;
-                if let Some(b) = extra {
-                    pos -= 1;
-                    out[pos] = b;
-                }
-                while pos > written {
-                    pos -= 1;
-                    let e = table[c];
-                    out[pos] = e.suffix;
-                    c = e.prefix as usize;
-                }
-                written = end;
-            } else {
-                // Output capped at tile size: skip tail bytes past out_len, write prefix.
-                let mut skip = end - out_len;
-                if extra.is_some() {
-                    skip -= 1;
-                }
-                while skip > 0 {
-                    c = table[c].prefix as usize;
-                    skip -= 1;
-                }
-                let mut pos = out_len;
-                while pos > written {
-                    pos -= 1;
-                    let e = table[c];
-                    out[pos] = e.suffix;
-                    c = e.prefix as usize;
-                }
-                written = out_len;
+        if code & !1 == CLEAR {
+            if code == EOI {
                 break;
             }
+            width = 9;
+            next_code = 258;
+            prev = None;
+            continue;
         }
-
-        if prev_code != NO_CODE && next_code < 4096 {
-            let pe = table[prev_code];
-            table[next_code] = LzwEntry {
-                prefix: prev_code as u16,
-                length: pe.length + 1,
-                suffix: first_byte,
-                first: pe.first,
-                _pad: 0,
-            };
-            next_code += 1;
-            if next_code == (1usize << width) - 1 && width < 12 {
-                width += 1;
+        // Branches, not arithmetic: they predict well, and data flowing from an entry's
+        // length to the next code's width would serialize the loop.
+        if let Some(p) = prev {
+            if code > next_code {
+                return Err(Error::Malformed);
+            }
+            if next_code < 4096 {
+                // A code that names the entry being added starts with the previous string.
+                // SAFETY: entries below next_code are written.
+                let first = if code == next_code { p.head } else { unsafe { table[code].assume_init_ref().head } };
+                let head = if p.len < 8 { p.head | (first & 0xFF) << (8 * p.len) } else { p.head };
+                table[next_code].write(LzwEntry { head, start: p.start, len: p.len + 1 });
+                next_code += 1;
+                if next_code == (1 << width) - 1 && width < 12 {
+                    width += 1;
+                }
+            }
+        } else if code > 255 {
+            return Err(Error::Malformed);
+        }
+        // SAFETY: code < next_code now, so its entry is written.
+        let entry = unsafe { table[code].assume_init() };
+        // SAFETY: written < cap, so 8-byte writes that start before the string's end or
+        // cap stay within SLACK. A string is at most one byte longer than its distance
+        // back, so when len > 8 it starts at least 8 bytes back.
+        unsafe {
+            dst.add(written).cast::<u64>().write_unaligned(entry.head.to_le());
+            if entry.len > 8 {
+                let end = (written + entry.len as usize).min(cap);
+                let (mut from, mut to) = (entry.start as usize + 8, written + 8);
+                while to < end {
+                    dst.add(to).cast::<u64>().write_unaligned(dst.add(from).cast::<u64>().read_unaligned());
+                    from += 8;
+                    to += 8;
+                }
             }
         }
-        prev_code = code;
+        prev = Some(LzwEntry { start: written as u32, ..entry });
+        written += entry.len as usize;
     }
-
-    Ok(written)
+    Ok(written.min(cap))
 }
 
 fn inflate(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {

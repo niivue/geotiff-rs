@@ -78,10 +78,10 @@ pub extern "C" fn decode_tile(
     // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
     let scratch = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH) };
-    if scratch.len() < max_len {
-        scratch.resize(max_len, 0);
+    if scratch.len() < max_len + codecs::SLACK {
+        scratch.resize(max_len + codecs::SLACK, 0);
     }
-    match codecs::decode_into(compression, input, &mut scratch[..max_len]) {
+    match codecs::decode_into(compression, input, scratch, max_len) {
         Ok(written) => {
             codecs::apply_predictor(
                 &mut scratch[..written],
