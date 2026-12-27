@@ -7,7 +7,7 @@ import findTagsByName from 'xml-utils/find-tags-by-name'; // eslint-disable-line
 
 import { photometricInterpretations, ExtraSamplesValues, resolveTag } from './globals.js';
 import { fromWhiteIsZero, fromBlackIsZero, fromPalette, fromCMYK, fromYCbCr, fromCIELab } from './rgb.js';
-import { getDecoder, getDecoderParameters } from './compression/index.js';
+import { getDecoder, getDecoderParameters, getRegistryVersion } from './compression/index.js';
 import { resample, resampleInterleaved } from './resample.js';
 import { AbortError } from './utils.js';
 import { fetchExact } from './source/fetchexact.js';
@@ -272,6 +272,8 @@ class GeoTIFFImage {
     if (!fileDirectory.hasTag('BitsPerSample') && this.getSamplesPerPixel() === 1) {
       fileDirectory.actualizedFields.set(resolveTag('BitsPerSample'), [1]);
     }
+    /** @type {{ version: number, params: Promise<import('./compression/basedecoder.js').BaseDecoderParameters>, decoder?: Promise<import('./compression/basedecoder.js').default> }|null} */
+    this._decoderCache = null;
   }
 
   /**
@@ -948,6 +950,95 @@ class GeoTIFFImage {
         }
       }
     }
+    const compression = this.fileDirectory.getValue('Compression') || 1;
+    const version = getRegistryVersion();
+    let cache = this._decoderCache;
+    if (!cache || cache.version !== version) {
+      const paramsPromise = getDecoderParameters(compression, this.fileDirectory).then((p) => {
+        p.littleEndian = this.littleEndian;
+        return p;
+      });
+      cache = { version, params: paramsPromise };
+      this._decoderCache = cache;
+      paramsPromise.catch(() => {
+        if (this._decoderCache === cache) {
+          this._decoderCache = null;
+        }
+      });
+    }
+    const decoderParameters = await cache.params;
+    let poolOrDecoder;
+    if (pool) {
+      poolOrDecoder = pool.bindParameters(compression, decoderParameters);
+    } else {
+      if (!cache.decoder) {
+        const decPromise = getDecoder(compression, decoderParameters);
+        cache.decoder = decPromise;
+        decPromise.catch(() => {
+          if (this._decoderCache === cache) {
+            cache.decoder = undefined;
+          }
+        });
+      }
+      poolOrDecoder = await cache.decoder;
+    }
+
+    // Zero-copy single-tile fast path: when not caching decoded tiles, a single
+    // uncropped tile whose samples match the output typed array directly wraps
+    // the decoded ArrayBuffer instead of allocating and copying valueArrays.
+    const tileWidth = this.getTileWidth();
+    const tileHeight = this.getTileHeight();
+    const imageWidth = this.getWidth();
+    const imageHeight = this.getHeight();
+    const noResample = (!width || width === imageWindowWidth) && (!height || height === imageWindowHeight);
+    if (this.tiles === null && noResample && tileWidth > 0 && tileHeight > 0
+      && imageWindow[0] >= 0 && imageWindow[1] >= 0
+      && imageWindow[2] <= imageWidth && imageWindow[3] <= imageHeight
+      && imageWindow[0] % tileWidth === 0 && imageWindow[1] % tileHeight === 0
+      && imageWindowWidth === tileWidth) {
+      const tx = imageWindow[0] / tileWidth;
+      const ty = imageWindow[1] / tileHeight;
+      if (imageWindowHeight === this.getBlockHeight(ty)) {
+        const bitsPerSample = this.fileDirectory.getValue('BitsPerSample') || [8];
+        const sampleBits = bitsPerSample[0];
+        const sampleFormat = /** @type {1|2|3} */ (this.getSampleFormat(samples[0]));
+        const littleEndian = this.littleEndian || needsNormalization(sampleFormat, sampleBits);
+        const swapBytes = littleEndian !== HOST_LITTLE_ENDIAN && (sampleBits === 16 || sampleBits === 32);
+        const uniform = Array.from(bitsPerSample).every((b) => b === sampleBits)
+          && samples.every((s) => this.getSampleFormat(s) === sampleFormat)
+          && !needsNormalization(sampleFormat, sampleBits)
+          && !(sampleFormat === 3 && sampleBits === 16)
+          && (littleEndian === HOST_LITTLE_ENDIAN || sampleBits === 8 || swapBytes);
+        const directPlanar1 = this.planarConfiguration === 1 && (
+          (interleave && samples.length === samplesPerPixel && samples.every((s, i) => s === i))
+          || (!interleave && samples.length === 1 && samplesPerPixel === 1 && samples[0] === 0)
+        );
+        const directPlanar2 = this.planarConfiguration === 2 && !interleave && samples.length === 1;
+        if (uniform && (directPlanar1 || directPlanar2)) {
+          const tileSample = this.planarConfiguration === 2 ? samples[0] : 0;
+          const tile = await this.getTileOrStrip(tx, ty, tileSample, poolOrDecoder, signal);
+          const expectedElems = numPixels * (this.planarConfiguration === 2 ? 1 : samples.length);
+          const proto = this.getArrayForSample(samples[0], 0);
+          const SourceArray = /** @type {any} */ (proto.constructor);
+          const expectedBytes = expectedElems * SourceArray.BYTES_PER_ELEMENT;
+          if (tile.data.byteLength >= expectedBytes) {
+            if (swapBytes) {
+              const ViewArray = sampleBits === 16 ? Uint16Array : Uint32Array;
+              const view = new ViewArray(/** @type {ArrayBuffer} */ (tile.data), 0, expectedElems);
+              copySwapped(view, 0, view, 0, expectedElems, sampleBits);
+            }
+            const arr = new SourceArray(tile.data, 0, expectedElems);
+            /** @type {ReadRasterResult} */
+            const out = interleave ? arr : [arr];
+            out.width = imageWindowWidth;
+            out.height = imageWindowHeight;
+            return out;
+          }
+          // Truncated tile: fall through to _readRaster -> copySlow so it throws RangeError as upstream.
+        }
+      }
+    }
+
     /** @type {TypedArray|TypedArray[]} */
     let valueArrays;
     if (interleave) {
@@ -980,13 +1071,6 @@ class GeoTIFFImage {
         valueArrays.push(valueArray);
       }
     }
-
-    const compression = this.fileDirectory.getValue('Compression') || 1;
-    const decoderParameters = await getDecoderParameters(compression, this.fileDirectory);
-    decoderParameters.littleEndian = this.littleEndian;
-    const poolOrDecoder = pool
-      ? pool.bindParameters(compression, decoderParameters)
-      : await getDecoder(compression, decoderParameters);
 
     const result = await this._readRaster(
       imageWindow, samples, valueArrays, interleave, poolOrDecoder, width, height, resampleMethod, signal,

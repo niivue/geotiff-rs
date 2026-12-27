@@ -21,6 +21,8 @@ class WorkerWrapper {
     const jobs = new Map();
     this.jobs = jobs;
     this.terminated = false;
+    /** @type {Set<number>} paramIds already sent to this worker */
+    this.knownParams = new Set();
     /** @type {{ failure: Error|null }} set when the worker dies; later jobs are refused */
     const state = { failure: null };
     this.state = state;
@@ -150,6 +152,9 @@ class Pool {
     this.postsCore = createWorker === create;
     /** @type {Record<string, Promise<void>>} */
     this.coreSent = {};
+    /** @type {WeakMap<object, { compression: number, id: number }>} */
+    this.paramIds = new WeakMap();
+    this.nextParamId = 1;
     if (size) {
       this.workerWrappers = (async () => {
         const workerWrappers = [];
@@ -170,6 +175,17 @@ class Pool {
    * @returns {import('./geotiff.js').DecoderWorker}
    */
   bindParameters(compression, decoderParameters) {
+    // Only cache paramIds for the built-in worker (custom workers expect the full message).
+    let paramId = 0;
+    if (this.postsCore && decoderParameters && typeof decoderParameters === 'object') {
+      const entry = this.paramIds.get(decoderParameters);
+      if (entry && entry.compression === compression) {
+        paramId = entry.id;
+      } else {
+        paramId = this.nextParamId++;
+        this.paramIds.set(decoderParameters, { compression, id: paramId });
+      }
+    }
     return {
       decode: async (buffer) => {
         if (preferWorker(compression) && this.workerWrappers) {
@@ -194,7 +210,21 @@ class Pool {
           const workerWrapper = live.reduce((a, b) => {
             return a.getJobCount() < b.getJobCount() ? a : b;
           });
-          const { decoded } = await workerWrapper.submitJob({ compression, decoderParameters, buffer }, [buffer]);
+          let msg;
+          if (paramId && workerWrapper.knownParams.has(paramId)) {
+            msg = { paramId, buffer };
+          } else {
+            if (paramId) {
+              if (workerWrapper.knownParams.size >= 64) {
+                workerWrapper.knownParams.delete(/** @type {number} */ (workerWrapper.knownParams.values().next().value));
+              }
+              workerWrapper.knownParams.add(paramId);
+            }
+            msg = paramId
+              ? { paramId, compression, decoderParameters, buffer }
+              : { compression, decoderParameters, buffer };
+          }
+          const { decoded } = await workerWrapper.submitJob(msg, [buffer]);
           return decoded;
         } else {
           const decoder = await getDecoder(compression, decoderParameters);

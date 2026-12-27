@@ -10,6 +10,12 @@
 
 /** @type {Map<number | undefined, RegistryEntry>} */
 const registry = new Map();
+let registryVersion = 0;
+
+/** @returns {number} */
+export function getRegistryVersion() {
+  return registryVersion;
+}
 
 /**
  * WASM module a built-in decoder needs in a Pool worker, or undefined (JS
@@ -59,6 +65,7 @@ export function addDecoder(cases, importFn, decoderParameterFn = defaultDecoderP
   cases.forEach((c) => {
     registry.set(c, { importFn, decoderParameterFn, preferWorker: preferWorker_ });
   });
+  registryVersion++;
 }
 
 /**

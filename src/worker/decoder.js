@@ -4,15 +4,32 @@ import { getDecoder } from '../compression/index.js';
 import { setCoreModule } from '../wasm/index.js';
 
 const worker = /** @type {Worker} */ (/** @type {unknown} */ (globalThis));
+/** @type {Map<number, Promise<import('../compression/basedecoder.js').default>>} */
+const decoders = new Map();
 
 worker.addEventListener('message', async (e) => {
   if (e.data.wasmModule) {
     setCoreModule(e.data.name, e.data.wasmModule); // sent by Pool before the first job needing it
     return;
   }
-  const { compression, decoderParameters, buffer, ...extra } = e.data;
+  const { paramId, compression, decoderParameters, buffer, ...extra } = e.data;
   try {
-    const decoder = await getDecoder(compression, decoderParameters);
+    let decoderPromise = paramId ? decoders.get(paramId) : undefined;
+    if (!decoderPromise) {
+      decoderPromise = getDecoder(compression, decoderParameters);
+      if (paramId) {
+        if (decoders.size >= 64) {
+          decoders.delete(/** @type {number} */ (decoders.keys().next().value));
+        }
+        decoders.set(paramId, decoderPromise);
+        decoderPromise.catch(() => {
+          if (decoders.get(paramId) === decoderPromise) {
+            decoders.delete(paramId);
+          }
+        });
+      }
+    }
+    const decoder = await decoderPromise;
     const decoded = await decoder.decode(buffer);
     worker.postMessage({ decoded, ...extra }, [decoded]);
   } catch (error) {
