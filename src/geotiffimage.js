@@ -148,6 +148,29 @@ function normalizeArray(inBuffer, format, planarConfiguration, samplesPerPixel, 
   const bitMask = parseInt('1'.repeat(bitsPerSample), 2);
 
   if (format === 1) { // unsigned integer
+    // Fast path for 12-bit packed samples (2 samples per 3 bytes, common in fluorescence cameras).
+    const samplesPerRow = tileWidth * samplesToTransfer;
+    const bytesPerLine12 = ((samplesPerRow * 3) + 1) >> 1;
+    if (bitsPerSample === 12 && inBuffer.byteLength >= tileHeight * bytesPerLine12) {
+      const src = new Uint8Array(inBuffer);
+      for (let y = 0; y < tileHeight; ++y) {
+        let p = y * bytesPerLine12;
+        let d = y * samplesPerRow;
+        const dEnd = d + (samplesPerRow & ~1);
+        for (; d < dEnd; d += 2, p += 3) {
+          const b0 = src[p];
+          const b1 = src[p + 1];
+          const b2 = src[p + 2];
+          outArray[d] = (b0 << 4) | (b1 >> 4);
+          outArray[d + 1] = ((b1 & 0x0f) << 8) | b2;
+        }
+        if (samplesPerRow & 1) {
+          outArray[d] = (src[p] << 4) | (src[p + 1] >> 4);
+        }
+      }
+      return outArray.buffer;
+    }
+
     // translation of https://github.com/OSGeo/gdal/blob/master/gdal/frmts/gtiff/geotiff.cpp#L7337
     let pixelBitSkip;
     // let sampleBitOffset = 0;
@@ -655,15 +678,16 @@ class GeoTIFFImage {
     // throws on short blocks, as upstream).
     const bitsPerSample = this.fileDirectory.getValue('BitsPerSample') || [8];
     const sampleBits = bitsPerSample[0];
+    const sampleBytes0 = this.getSampleByteSize(0);
     const SourceArray = /** @type {any} */ (
       interleave ? valueArrays : /** @type {TypedArray[]} */ (valueArrays)[0]).constructor;
-    const swapBytes = littleEndian !== HOST_LITTLE_ENDIAN && (sampleBits === 16 || sampleBits === 32);
+    const swapBytes = littleEndian !== HOST_LITTLE_ENDIAN && (sampleBytes0 === 2 || sampleBytes0 === 4);
     const fastCopy = Array.from(bitsPerSample).every((b) => b === sampleBits)
       && samples.every((s) => this.getSampleFormat(s) === this.getSampleFormat(samples[0]))
-      && SourceArray.BYTES_PER_ELEMENT * 8 === sampleBits
+      && SourceArray.BYTES_PER_ELEMENT === sampleBytes0
       && this.getArrayForSample(samples[0], 0).constructor === SourceArray
-      && (littleEndian === HOST_LITTLE_ENDIAN || sampleBits === 8 || swapBytes);
-    const ViewArray = swapBytes ? (sampleBits === 16 ? Uint16Array : Uint32Array) : SourceArray;
+      && (littleEndian === HOST_LITTLE_ENDIAN || sampleBytes0 === 1 || swapBytes);
+    const ViewArray = swapBytes ? (sampleBytes0 === 2 ? Uint16Array : Uint32Array) : SourceArray;
     const dstView = (/** @type {TypedArray} */ a) => (
       swapBytes ? new ViewArray(a.buffer, a.byteOffset, a.length) : a
     );

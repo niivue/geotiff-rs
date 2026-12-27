@@ -10,12 +10,13 @@ use crate::Error;
 /// says RGB), a 4-component frame is RGB + alpha: components pass through raw
 /// (zune labels it CMYK). Frames larger than the TIFF tile/strip
 /// (max_width x max_height) are rejected before allocating.
-pub fn decode(
+pub fn decode_into(
     input: &[u8],
     max_width: usize,
     max_height: usize,
     rgb_photometric: bool,
-) -> Result<(Vec<u8>, usize, usize, usize), Error> {
+    scratch: &mut Vec<u8>,
+) -> Result<(usize, usize, usize, usize), Error> {
     let limits = DecoderOptions::default()
         .set_max_width(max_width)
         .set_max_height(max_height)
@@ -29,9 +30,27 @@ pub fn decode(
         _ => return Err(Error::Unsupported),
     };
     decoder.set_options(limits.jpeg_set_out_colorspace(out_colorspace));
-    let pixels = decoder.decode().map_err(|_| Error::Malformed)?;
     let (w, h) = decoder.dimensions().ok_or(Error::Malformed)?;
-    Ok((pixels, w, h, out_colorspace.num_components()))
+    let comps = out_colorspace.num_components();
+    let out_len = w.checked_mul(h).and_then(|n| n.checked_mul(comps)).ok_or(Error::Malformed)?;
+    if scratch.len() < out_len {
+        scratch.resize(out_len, 0);
+    }
+    decoder.decode_into(&mut scratch[..out_len]).map_err(|_| Error::Malformed)?;
+    Ok((out_len, w, h, comps))
+}
+
+#[cfg(test)]
+pub fn decode(
+    input: &[u8],
+    max_width: usize,
+    max_height: usize,
+    rgb_photometric: bool,
+) -> Result<(Vec<u8>, usize, usize, usize), Error> {
+    let mut scratch = Vec::new();
+    let (len, w, h, c) = decode_into(input, max_width, max_height, rgb_photometric, &mut scratch)?;
+    scratch.truncate(len);
+    Ok((scratch, w, h, c))
 }
 
 #[cfg(test)]

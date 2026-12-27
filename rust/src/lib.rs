@@ -55,20 +55,9 @@ pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
             }
             return;
         }
-        // SAFETY: ptr/len came from `alloc` or a leaked Box<[u8]>.
+        // SAFETY: ptr/len came from `alloc`.
         sys_dealloc(ptr, Layout::from_size_align_unchecked(len, 1));
     }
-}
-
-/// Hands a decoded buffer to JS. Returns 0 (ok).
-fn publish(out: Vec<u8>, width: usize, height: usize, components: usize) -> i32 {
-    // A boxed slice's allocation is exactly len bytes, as `dealloc` assumes.
-    let out = out.into_boxed_slice();
-    let len = out.len();
-    let ptr = Box::into_raw(out) as *mut u8;
-    // SAFETY: single-threaded.
-    unsafe { RESULT = [ptr as u32, len as u32, width as u32, height as u32, components as u32] };
-    0
 }
 
 /// Decodes an LZW, Deflate or PackBits tile/strip into at most `max_len` bytes,
@@ -130,10 +119,24 @@ pub extern "C" fn decode_jpeg(
     max_height: usize,
     rgb_photometric: u32,
 ) -> i32 {
-    // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
+    // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
-    match jpeg::decode(input, max_width, max_height, rgb_photometric != 0) {
-        Ok((out, w, h, c)) => publish(out, w, h, c),
-        Err(e) => e as i32,
+    let scratch = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH) };
+    match jpeg::decode_into(input, max_width, max_height, rgb_photometric != 0, scratch) {
+        Ok((out_len, w, h, c)) => {
+            let out_ptr = if out_len == 0 {
+                std::ptr::NonNull::dangling().as_ptr()
+            } else {
+                scratch.as_ptr() as *mut u8
+            };
+            unsafe { RESULT = [out_ptr as u32, out_len as u32, w as u32, h as u32, c as u32] };
+            0
+        }
+        Err(e) => {
+            if scratch.capacity() > MAX_SCRATCH {
+                *scratch = Vec::new();
+            }
+            e as i32
+        }
     }
 }
