@@ -4,6 +4,8 @@
 
 use std::alloc::{alloc as sys_alloc, dealloc as sys_dealloc, Layout};
 
+#[cfg(target_arch = "wasm32")]
+mod baseline;
 pub mod codecs;
 pub mod jpeg;
 
@@ -22,6 +24,12 @@ static mut RESULT: [u32; 5] = [0; 5];
 /// Retained tile output buffer (capped at 8 MiB so oversized strips don't stay pinned).
 const MAX_SCRATCH: usize = 8 << 20;
 static mut SCRATCH: Vec<u8> = Vec::new();
+
+/// Retained JPEG working memory (a 1024 x 1024 4:2:0 tile needs 1.5 MiB).
+#[cfg(target_arch = "wasm32")]
+const MAX_WORK: usize = 2 << 20;
+#[cfg(target_arch = "wasm32")]
+static mut BASELINE: Option<baseline::Baseline> = None;
 
 #[no_mangle]
 pub extern "C" fn result_ptr() -> *const u32 {
@@ -122,6 +130,19 @@ pub extern "C" fn decode_jpeg(
     // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
     let scratch = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH) };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let slot = unsafe { &mut *std::ptr::addr_of_mut!(BASELINE) };
+        let baseline = slot.get_or_insert_with(Default::default);
+        let decoded = baseline.decode(input, max_width, max_height, scratch);
+        if baseline.capacity() > MAX_WORK {
+            *slot = None;
+        }
+        if let Some((w, h, c)) = decoded {
+            unsafe { RESULT = [scratch.as_ptr() as u32, (w * h * c) as u32, w as u32, h as u32, c as u32] };
+            return 0;
+        }
+    }
     match jpeg::decode_into(input, max_width, max_height, rgb_photometric != 0, scratch) {
         Ok((out_len, w, h, c)) => {
             let out_ptr = if out_len == 0 {
