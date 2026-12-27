@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [dependencies]
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
 zune-core = "=0.5.3"
-zlib-rs = { version = "=0.6.10", default-features = false, features = ["rust-allocator"] }
+fdeflate = "=0.3.7"
 
 [dev-dependencies]
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }

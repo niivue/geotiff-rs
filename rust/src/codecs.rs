@@ -5,7 +5,7 @@
 
 use std::mem::MaybeUninit;
 
-use zlib_rs::{decompress_slice, InflateConfig, ReturnCode};
+use fdeflate::Decompressor;
 
 use crate::Error;
 
@@ -131,15 +131,11 @@ fn lzw(input: &[u8], out: &mut [u8], cap: usize) -> Result<usize, Error> {
 }
 
 fn inflate(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    // Complete streams verify Adler-32; streams cut off by the tile-size cap
-    // (ReturnCode::BufError with filled output) are kept, matching libtiff.
-    let out_len = out.len();
-    let (written, rc) = decompress_slice(out, input, InflateConfig { window_bits: 15 });
-    let n = written.len();
-    match rc {
-        ReturnCode::Ok | ReturnCode::StreamEnd => Ok(n),
-        ReturnCode::BufError if n > 0 || out_len == 0 => Ok(n),
-        _ => Err(Error::Malformed),
+    // Checks the Adler-32 of a complete stream. One cut off by the tile-size cap
+    // or by the end of its input is kept ("more input" set, or that is an error).
+    match Decompressor::new().read(input, out, 0, false) {
+        Ok((_, written)) => Ok(written),
+        Err(_) => Err(Error::Malformed),
     }
 }
 
@@ -249,6 +245,7 @@ mod tests {
         let zlib = miniz_oxide::deflate::compress_to_vec_zlib(&[7u8; 1000], 6);
         assert_eq!(decode(8, &zlib, 4096).unwrap(), vec![7u8; 1000]);
         assert_eq!(decode(8, &zlib, 10).unwrap(), vec![7u8; 10]);
+        assert_eq!(decode(8, &zlib[..zlib.len() - 4], 4096).unwrap(), vec![7u8; 1000]); // checksum cut off
         assert_eq!(decode(8, &[0x78, 0x9C, 0xFF, 0xFF], 10).unwrap_err(), Error::Malformed);
         let mut corrupt = miniz_oxide::deflate::compress_to_vec_zlib(&[7u8; 16], 0);
         corrupt[7] = 99; // a stored byte: still parses, checksum no longer matches
