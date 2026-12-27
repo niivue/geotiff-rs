@@ -3,21 +3,25 @@
 //! truncated there (as libtiff reads only what it needs), so a decompression
 //! bomb allocates at most one tile.
 
-use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
-use miniz_oxide::inflate::TINFLStatus;
 use weezl::{decode::Decoder, BitOrder, LzwStatus};
+use zlib_rs::{decompress_slice, InflateConfig, ReturnCode};
 
 use crate::Error;
+
+/// Decodes `input` (TIFF Compression tag value) into `out`, returning bytes written.
+pub fn decode_into(compression: u32, input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    match compression {
+        5 => lzw(input, out),
+        8 | 32946 => inflate(input, out),
+        32773 => Ok(packbits(input, out)),
+        _ => Err(Error::Unsupported),
+    }
+}
 
 /// Decodes `input` (TIFF Compression tag value) into at most `max_len` bytes.
 pub fn decode(compression: u32, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
     let mut out = vec![0u8; max_len];
-    let len = match compression {
-        5 => lzw(input, &mut out)?,
-        8 | 32946 => inflate(input, &mut out)?,
-        32773 => packbits(input, &mut out),
-        _ => return Err(Error::Unsupported),
-    };
+    let len = decode_into(compression, input, &mut out)?;
     out.truncate(len);
     Ok(out)
 }
@@ -41,15 +45,14 @@ fn lzw(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
 }
 
 fn inflate(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let mut state = DecompressorOxide::new();
-    // The whole stream is in memory and out is the final buffer. A complete
-    // stream must match its Adler-32 (as pako checks); one cut off by the
-    // tile-size cap (HasMoreOutput) cannot be verified and is kept.
-    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
-        | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    let (status, _, written) = decompress(&mut state, input, out, 0, flags);
-    match status {
-        TINFLStatus::Done | TINFLStatus::HasMoreOutput | TINFLStatus::NeedsMoreInput => Ok(written),
+    // Complete streams verify Adler-32; streams cut off by the tile-size cap
+    // (ReturnCode::BufError with filled output) are kept, matching libtiff.
+    let out_len = out.len();
+    let (written, rc) = decompress_slice(out, input, InflateConfig { window_bits: 15 });
+    let n = written.len();
+    match rc {
+        ReturnCode::Ok | ReturnCode::StreamEnd => Ok(n),
+        ReturnCode::BufError if n > 0 || out_len == 0 => Ok(n),
         _ => Err(Error::Malformed),
     }
 }

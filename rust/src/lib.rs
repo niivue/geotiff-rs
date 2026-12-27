@@ -19,6 +19,10 @@ pub enum Error {
 /// [out_ptr, out_len, width, height, components] of the last successful decode.
 static mut RESULT: [u32; 5] = [0; 5];
 
+/// Retained tile output buffer (capped at 8 MiB so oversized strips don't stay pinned).
+const MAX_SCRATCH: usize = 8 << 20;
+static mut SCRATCH: Vec<u8> = Vec::new();
+
 #[no_mangle]
 pub extern "C" fn result_ptr() -> *const u32 {
     std::ptr::addr_of!(RESULT) as *const u32
@@ -39,9 +43,20 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 
 #[no_mangle]
 pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
-    if len != 0 {
+    if len == 0 {
+        return;
+    }
+    // SAFETY: single-threaded WASM.
+    unsafe {
+        let scratch = &mut *std::ptr::addr_of_mut!(SCRATCH);
+        if !scratch.is_empty() && ptr == scratch.as_ptr() as *mut u8 {
+            if scratch.capacity() > MAX_SCRATCH {
+                *scratch = Vec::new();
+            }
+            return;
+        }
         // SAFETY: ptr/len came from `alloc` or a leaked Box<[u8]>.
-        unsafe { sys_dealloc(ptr, Layout::from_size_align_unchecked(len, 1)) }
+        sys_dealloc(ptr, Layout::from_size_align_unchecked(len, 1));
     }
 }
 
@@ -71,14 +86,36 @@ pub extern "C" fn decode_tile(
     stride: usize,
     little_endian: u32,
 ) -> i32 {
-    // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
+    // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
-    match codecs::decode(compression, input, max_len) {
-        Ok(mut out) => {
-            codecs::apply_predictor(&mut out, predictor, width, bytes_per_sample, stride, little_endian != 0);
-            publish(out, 0, 0, 0)
+    let scratch = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH) };
+    if scratch.len() < max_len {
+        scratch.resize(max_len, 0);
+    }
+    match codecs::decode_into(compression, input, &mut scratch[..max_len]) {
+        Ok(written) => {
+            codecs::apply_predictor(
+                &mut scratch[..written],
+                predictor,
+                width,
+                bytes_per_sample,
+                stride,
+                little_endian != 0,
+            );
+            let out_ptr = if written == 0 {
+                std::ptr::NonNull::dangling().as_ptr()
+            } else {
+                scratch.as_ptr() as *mut u8
+            };
+            unsafe { RESULT = [out_ptr as u32, written as u32, 0, 0, 0] };
+            0
         }
-        Err(e) => e as i32,
+        Err(e) => {
+            if scratch.capacity() > MAX_SCRATCH {
+                *scratch = Vec::new();
+            }
+            e as i32
+        }
     }
 }
 
