@@ -91,26 +91,11 @@ pub extern "C" fn decode_tile(
     if scratch.len() < needed {
         scratch.resize(needed, 0);
     }
-    match codecs::decode_into(compression, input, scratch, max_len) {
-        Ok(written) => {
-            codecs::apply_predictor(
-                &mut scratch[..written],
-                predictor,
-                width,
-                bytes_per_sample,
-                stride,
-                little_endian != 0,
-            );
-            unsafe { RESULT = [scratch.as_ptr() as u32, written as u32, 0, 0, 0] };
-            0
-        }
-        Err(e) => {
-            if scratch.capacity() > MAX_SCRATCH {
-                *scratch = Vec::new();
-            }
-            e as i32
-        }
-    }
+    let decoded = codecs::decode_into(compression, input, scratch, max_len).map(|len| {
+        codecs::apply_predictor(&mut scratch[..len], predictor, width, bytes_per_sample, stride, little_endian != 0);
+        (len, 0, 0, 0)
+    });
+    finish(scratch, decoded)
 }
 
 /// Decodes a complete JPEG stream (JS has already spliced JPEGTables and
@@ -136,18 +121,19 @@ pub extern "C" fn decode_jpeg(
             *slot = None;
         }
         if let Some((w, h, c)) = decoded {
-            unsafe { RESULT = [scratch.as_ptr() as u32, (w * h * c) as u32, w as u32, h as u32, c as u32] };
-            return 0;
+            return finish(scratch, Ok((w * h * c, w, h, c)));
         }
     }
-    match jpeg::decode_into(input, max_width, max_height, rgb_photometric != 0, scratch) {
-        Ok((out_len, w, h, c)) => {
-            let out_ptr = if out_len == 0 {
-                std::ptr::NonNull::dangling().as_ptr()
-            } else {
-                scratch.as_ptr() as *mut u8
-            };
-            unsafe { RESULT = [out_ptr as u32, out_len as u32, w as u32, h as u32, c as u32] };
+    let decoded = jpeg::decode_into(input, max_width, max_height, rgb_photometric != 0, scratch);
+    finish(scratch, decoded)
+}
+
+/// Publishes a decode's (length, width, height, components), its samples in `scratch`.
+fn finish(scratch: &mut Vec<u8>, decoded: Result<(usize, usize, usize, usize), Error>) -> i32 {
+    match decoded {
+        Ok((len, w, h, c)) => {
+            // SAFETY: single-threaded WASM.
+            unsafe { RESULT = [scratch.as_ptr() as u32, len as u32, w as u32, h as u32, c as u32] };
             0
         }
         Err(e) => {

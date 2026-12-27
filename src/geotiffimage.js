@@ -7,7 +7,7 @@ import findTagsByName from 'xml-utils/find-tags-by-name'; // eslint-disable-line
 
 import { photometricInterpretations, ExtraSamplesValues, resolveTag } from './globals.js';
 import { fromWhiteIsZero, fromBlackIsZero, fromPalette, fromCMYK, fromYCbCr, fromCIELab } from './rgb.js';
-import { getDecoder, getDecoderParameters, getRegistryVersion } from './compression/index.js';
+import { getDecoder, getDecoderParameters } from './compression/index.js';
 import { resample, resampleInterleaved } from './resample.js';
 import { AbortError } from './utils.js';
 import { fetchExact } from './source/fetchexact.js';
@@ -34,24 +34,25 @@ function getUint24(offset, littleEndian) {
 const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 /**
- * Copy `count` elements from `src[srcAt..]` to `dst[dstAt..]` while swapping byte order.
- * @param {Uint16Array|Uint32Array} dst
- * @param {number} dstAt
- * @param {Uint16Array|Uint32Array} src
- * @param {number} srcAt
+ * Copies `count` 2- or 4-byte samples, swapping their byte order.
+ * @param {TypedArray} dst
+ * @param {number} j
+ * @param {number} dstStep
+ * @param {TypedArray} src
+ * @param {number} i
+ * @param {number} srcStep
  * @param {number} count
- * @param {number} bits
  */
-function copySwapped(dst, dstAt, src, srcAt, count, bits) {
-  if (bits === 16) {
-    for (let k = 0; k < count; ++k) {
-      const v = src[srcAt + k];
-      dst[dstAt + k] = ((v & 0xff) << 8) | (v >>> 8);
+function copySwapped(dst, j, dstStep, src, i, srcStep, count) {
+  if (src.BYTES_PER_ELEMENT === 2) {
+    for (let k = 0; k < count; ++k, i += srcStep, j += dstStep) {
+      const v = src[i];
+      dst[j] = ((v & 0xff) << 8) | (v >>> 8);
     }
   } else {
-    for (let k = 0; k < count; ++k) {
-      const v = src[srcAt + k];
-      dst[dstAt + k] = ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
+    for (let k = 0; k < count; ++k, i += srcStep, j += dstStep) {
+      const v = src[i];
+      dst[j] = ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
     }
   }
 }
@@ -760,7 +761,7 @@ class GeoTIFFImage {
                   const srcRow = ((y * tileWidth) + b.x0) * samplesPerPixel;
                   const dstRow = (((y + b.dy) * windowWidth) + b.dstX) * samplesPerPixel;
                   if (swapBytes) {
-                    copySwapped(dst, dstRow, src, srcRow, rowCount, sampleBytes0 * 8);
+                    copySwapped(dst, dstRow, 1, src, srcRow, 1, rowCount);
                   } else {
                     dst.set(src.subarray(srcRow, srcRow + rowCount), dstRow);
                   }
@@ -784,15 +785,8 @@ class GeoTIFFImage {
                   const dstRow = ((y + b.dy) * windowWidth) + b.dstX;
                   for (let si = 0; si < n; ++si) {
                     const dst = dsts[si];
-                    if (swapBytes && samplesPerPixel === 1) {
-                      copySwapped(dst, dstRow, src, srcRow, count, sampleBytes0 * 8);
-                    } else if (swapBytes) {
-                      for (let k = 0, i = srcRow + samples[si]; k < count; ++k, i += samplesPerPixel) {
-                        const v = src[i];
-                        dst[dstRow + k] = sampleBytes0 === 2
-                          ? ((v & 0xff) << 8) | (v >>> 8)
-                          : ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
-                      }
+                    if (swapBytes) {
+                      copySwapped(dst, dstRow, 1, src, srcRow + samples[si], samplesPerPixel, count);
                     } else {
                       for (let k = 0, i = srcRow + samples[si]; k < count; ++k, i += samplesPerPixel) {
                         dst[dstRow + k] = src[i];
@@ -807,12 +801,7 @@ class GeoTIFFImage {
                   const dstRow = (((y + b.dy) * windowWidth) + b.dstX) * n;
                   for (let si = 0; si < n; ++si) {
                     if (swapBytes) {
-                      for (let k = 0, i = srcRow + samples[si], j = dstRow + si; k < count; ++k, i += samplesPerPixel, j += n) {
-                        const v = src[i];
-                        dst[j] = sampleBytes0 === 2
-                          ? ((v & 0xff) << 8) | (v >>> 8)
-                          : ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
-                      }
+                      copySwapped(dst, dstRow + si, n, src, srcRow + samples[si], samplesPerPixel, count);
                     } else {
                       for (let k = 0, i = srcRow + samples[si], j = dstRow + si; k < count; ++k, i += samplesPerPixel, j += n) {
                         dst[j] = src[i];
@@ -845,7 +834,7 @@ class GeoTIFFImage {
                     const srcRow = (y * tileWidth) + b.x0;
                     const dstRow = ((y + b.dy) * windowWidth) + b.dstX;
                     if (swapBytes) {
-                      copySwapped(dst, dstRow, src, srcRow, count, sampleBytes0 * 8);
+                      copySwapped(dst, dstRow, 1, src, srcRow, 1, count);
                     } else {
                       dst.set(src.subarray(srcRow, srcRow + count), dstRow);
                     }
@@ -855,12 +844,7 @@ class GeoTIFFImage {
                     const srcRow = (y * tileWidth) + b.x0;
                     const dstRow = (((y + b.dy) * windowWidth) + b.dstX) * n;
                     if (swapBytes) {
-                      for (let k = 0, j = dstRow + si; k < count; ++k, j += n) {
-                        const v = src[srcRow + k];
-                        dst[j] = sampleBytes0 === 2
-                          ? ((v & 0xff) << 8) | (v >>> 8)
-                          : ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
-                      }
+                      copySwapped(dst, dstRow + si, n, src, srcRow, 1, count);
                     } else {
                       for (let k = 0, j = dstRow + si; k < count; ++k, j += n) {
                         dst[j] = src[srcRow + k];
@@ -978,37 +962,11 @@ class GeoTIFFImage {
       }
     }
     const compression = this.fileDirectory.getValue('Compression') || 1;
-    const version = getRegistryVersion();
-    let cache = this._decoderCache;
-    if (!cache || cache.version !== version) {
-      const paramsPromise = getDecoderParameters(compression, this.fileDirectory).then((p) => {
-        p.littleEndian = this.littleEndian;
-        return p;
-      });
-      cache = { version, params: paramsPromise };
-      this._decoderCache = cache;
-      paramsPromise.catch(() => {
-        if (this._decoderCache === cache) {
-          this._decoderCache = null;
-        }
-      });
-    }
-    const decoderParameters = await cache.params;
-    let poolOrDecoder;
-    if (pool) {
-      poolOrDecoder = pool.bindParameters(compression, decoderParameters);
-    } else {
-      if (!cache.decoder) {
-        const decPromise = getDecoder(compression, decoderParameters);
-        cache.decoder = decPromise;
-        decPromise.catch(() => {
-          if (this._decoderCache === cache) {
-            cache.decoder = undefined;
-          }
-        });
-      }
-      poolOrDecoder = await cache.decoder;
-    }
+    const decoderParameters = await getDecoderParameters(compression, this.fileDirectory);
+    decoderParameters.littleEndian = this.littleEndian;
+    const poolOrDecoder = pool
+      ? pool.bindParameters(compression, decoderParameters)
+      : await getDecoder(compression, decoderParameters);
 
     // Zero-copy single-tile fast path: when not caching decoded tiles, a single
     // uncropped tile whose samples match the output typed array directly wraps
@@ -1054,7 +1012,7 @@ class GeoTIFFImage {
             if (swapBytes) {
               const ViewArray = sampleBits === 16 ? Uint16Array : Uint32Array;
               const view = new ViewArray(data);
-              copySwapped(view, 0, view, 0, expectedElems, sampleBits);
+              copySwapped(view, 0, 1, view, 0, 1, expectedElems);
             }
             const arr = new SourceArray(data);
             /** @type {ReadRasterResult} */

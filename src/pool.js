@@ -79,17 +79,12 @@ class WorkerWrapper {
       reject = _reject;
     });
 
-    this.jobs.set(jobId, { resolve, reject });
-    try {
-      if (transferables) {
-        this.worker.postMessage({ ...message, jobId }, transferables);
-      } else {
-        this.worker.postMessage({ ...message, jobId });
-      }
-    } catch (error) {
-      this.jobs.delete(jobId);
-      throw error;
+    if (transferables) {
+      this.worker.postMessage({ ...message, jobId }, transferables);
+    } else {
+      this.worker.postMessage({ ...message, jobId });
     }
+    this.jobs.set(jobId, { resolve, reject }); // after a postMessage that may throw
     return promise;
   }
 

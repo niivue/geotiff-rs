@@ -43,26 +43,13 @@ pub fn decode_into(
 }
 
 #[cfg(test)]
-pub fn decode(
-    input: &[u8],
-    max_width: usize,
-    max_height: usize,
-    rgb_photometric: bool,
-) -> Result<(Vec<u8>, usize, usize, usize), Error> {
-    let mut scratch = Vec::new();
-    let (len, w, h, c) = decode_into(input, max_width, max_height, rgb_photometric, &mut scratch)?;
-    scratch.truncate(len);
-    Ok((scratch, w, h, c))
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rejects_garbage_without_panic() {
-        assert_eq!(decode(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2], 16, 16, false).unwrap_err(), Error::Malformed);
-        assert!(decode(&[], 16, 16, false).is_err());
+        assert_eq!(decode_into(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2], 16, 16, false, &mut Vec::new()).unwrap_err(), Error::Malformed);
+        assert!(decode_into(&[], 16, 16, false, &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -72,6 +59,6 @@ mod tests {
             0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x01, 0x11,
             0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xDA,
         ];
-        assert_eq!(decode(&sof, 256, 256, false).unwrap_err(), Error::Malformed);
+        assert_eq!(decode_into(&sof, 256, 256, false, &mut Vec::new()).unwrap_err(), Error::Malformed);
     }
 }

@@ -23,34 +23,11 @@ class FileReaderSource extends BaseSource {
     if (signal?.aborted) {
       throw new AbortError('Request aborted');
     }
-    const blob = this.file.slice(slice.offset, slice.offset + slice.length);
-    if (typeof blob.arrayBuffer === 'function') {
-      const data = await blob.arrayBuffer();
-      if (signal?.aborted) {
-        throw new AbortError('Request aborted');
-      }
-      return {
-        data,
-        offset: slice.offset,
-        length: data.byteLength,
-      };
+    const data = await this.file.slice(slice.offset, slice.offset + slice.length).arrayBuffer();
+    if (signal?.aborted) {
+      throw new AbortError('Request aborted');
     }
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      const onAbort = () => reader.abort();
-      const cleanup = () => signal?.removeEventListener('abort', onAbort);
-      reader.onload = () => {
-        cleanup();
-        const data = /** @type {ArrayBuffer} */ (reader.result);
-        resolve({ data, offset: slice.offset, length: data.byteLength });
-      };
-      reader.onerror = (err) => { cleanup(); reject(err); };
-      reader.onabort = (err) => { cleanup(); reject(err); };
-      if (signal) {
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      reader.readAsArrayBuffer(blob);
-    });
+    return { data, offset: slice.offset, length: data.byteLength };
   }
 }
 
