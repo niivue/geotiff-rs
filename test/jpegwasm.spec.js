@@ -55,6 +55,12 @@ describe('JPEG (Rust core)', () => {
     expect(result.data).to.deep.equal(copy);
   });
 
+  it('matches libjpeg-turbo on 4:2:2 with restart intervals, as in NDPI', async () => {
+    const jpeg = new Uint8Array(readFileSync('test/core/restart_422.jpg'));
+    const { data } = callDecoder(await getCore(), 'decode_jpeg', jpeg, 47, 59);
+    expect(Buffer.from(data).equals(readFileSync('test/core/ref/restart_422.rgb'))).to.equal(true);
+  });
+
   it('rejects truncated, garbage and oversized streams without breaking the core', async () => {
     const { jpeg } = await firstTile();
     const core = await getCore();

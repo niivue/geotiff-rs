@@ -296,6 +296,18 @@ mod tests {
     }
 
     #[test]
+    fn lzw_codes_that_name_the_entry_being_added() {
+        // 97, 258, 259, ...: each code is one byte longer than the last, past 8-byte words.
+        let codes = [256u32, 97, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 257];
+        let bits: String = codes.iter().map(|c| format!("{c:09b}")).collect();
+        let input: Vec<u8> = bits.as_bytes().chunks(8).map(|b| {
+            u8::from_str_radix(&format!("{:0<8}", std::str::from_utf8(b).unwrap()), 2).unwrap()
+        }).collect();
+        assert_eq!(decode(5, &input, 100).unwrap(), [97; 66]);
+        assert_eq!(decode(5, &input, 60).unwrap(), [97; 60]); // capped inside a string
+    }
+
+    #[test]
     fn horizontal_predictor_16_bit() {
         let mut row = [1u8, 0, 2, 0, 3, 0]; // deltas 1,2,3 -> 1,3,6
         apply_predictor(&mut row, 2, 3, 2, 1, true);

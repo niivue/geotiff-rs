@@ -49,11 +49,9 @@ describe('core fixtures: lossless codecs match uncompressed', () => {
   }
 });
 
-// Regression bounds vs libjpeg-turbo: 1, or 4 for 2x2-subsampled YCbCr, where
-// zune-jpeg's chroma upsampling rounds differently. Acceptance policy (owner,
-// 2026-11-08): no further from libjpeg-turbo than upstream (bench/jpeg-corpus.mjs).
+// Bounds vs libjpeg-turbo: exact in rust/src/baseline.rs; 1 where zune-jpeg decodes.
 const JPEG = {
-  rgb_jpeg_rgb: 1, rgb_jpeg_rgb_tiled: 1, rgb_jpeg_bigtile: 1, rgb_jpeg_ycbcr: 4, rgb_jpeg_ycbcr_tiled: 4, gray_jpeg: 1,
+  rgb_jpeg_rgb: 0, rgb_jpeg_rgb_tiled: 0, rgb_jpeg_bigtile: 0, rgb_jpeg_ycbcr: 0, rgb_jpeg_ycbcr_tiled: 0, gray_jpeg: 0,
   rgba_jpeg: 1,
 };
 

@@ -8,7 +8,7 @@
 
 `plan-rust.md` is the source of truth: milestones §6, owner decisions §8, execution record §9 (append commands and results). Audit history: `audit_response.md`.
 
-- Done: M0–M8. JPEG (zune-jpeg), LZW (weezl), Deflate (miniz_oxide), PackBits in Rust, predictors fused, output capped at tile size; typed-array `_readRaster` fast path. readRasters 4–14× vs upstream; browsers 5–14× on WSI.
+- Done: M0–M8. JPEG (`baseline.rs`, else zune-jpeg), LZW, Deflate (fdeflate), PackBits in Rust, predictors fused, output capped at tile size; typed-array `_readRaster` fast path. readRasters 4–14× vs upstream; browsers 5–14× on WSI.
 - One WASM module, `core` (73 KB gz), gzip+base64-inlined (inflated with DecompressionStream), loaded by `src/wasm/index.js`; Pool posts it on first need.
 - JPEG 2000 (33003/33005/34712): no codec (owner decision 2026-11-09; hayro-jpeg2000 module removed, restorable from dbde6c8). Built-in entries throw a register-a-decoder error; hosts `addDecoder(..., false)` a decoder returning final interleaved RGB (README "JPEG 2000"). dcm2niix `output: 'samples'` fits: 33003 within 1 of OpenSlide.
 - M4 closed: 27 TIFF-based OpenSlide slides, 245 IFDs, all vendors decode, 0 JS fallbacks (`npm run bench:openslide`; reference `bench/openslide-compare.mjs` with OpenSlide `slidetool`). Larger samples not downloaded were skipped. New folders on `/Volumes/TB5/openslide` need the Finder no-preview settings.
@@ -31,7 +31,7 @@
 
 ## Checks
 
-- `npm test`: `cargo test` (7) + core Mocha (177) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
+- `npm test`: `cargo test` (8) + core Mocha (169) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
 - `npm run test:samples`: public Xenium (downloads ~80 MB once) and OpenSlide (streamed) images vs tifffile (`test/samples`; weekly in CI).
 - `npm run test:full` (302; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
 - `npm run bench`, `bench:read`, `bench:jpeg`, `bench:openslide`, `node bench/openslide-compare.mjs <slides>`, `check:size`.
@@ -40,7 +40,7 @@
 ## Key findings
 
 - Aperio JPEG is RGB with component ids 0,1,2 and no JFIF/Adobe marker; `spliceJpeg` relabels ids to 'R','G','B'. APP14 injection fails (zune maps Adobe transform 0 to CMYK).
-- zune-jpeg runs scalar in WASM, still 5–9× faster than jpeg.js per tile. h2v2 upsampler: ≤4 LSB vs libjpeg-turbo (upstream 11–59). Acceptance: within 1 LSB of libjpeg-turbo, or no worse than upstream in max and RMS.
+- `rust/src/baseline.rs` (SIMD, wasm32 only) decodes baseline JPEG bit-exact with libjpeg-turbo, ~1.9× zune-jpeg; it returns `None` for anything unusual or damaged and zune-jpeg decodes (scalar; h2v2 ≤4 LSB on real tiles). Acceptance: within 1 LSB of libjpeg-turbo, or no worse than upstream in max and RMS.
 - JPEG frame height capped by ImageLength for strips only; tiled frames pad to full tile. Frame size bounded by tile/strip dims at SOF.
 - YCbCr JPEG returns RGB from both `readRGB` and `readRasters`.
 - Native browser decode and DecompressionStream were slower in all engines (WebKit wrong colours); removed. Harness in `bench/browser`.

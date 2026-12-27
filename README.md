@@ -14,7 +14,7 @@ Not a general drop-in for `geotiff`:
 
 ## Differences from upstream
 
-- JPEG (tag 7) decodes in Rust/WASM via [zune-jpeg](https://github.com/etemesi254/zune-image). The WASM is gzipped then inlined as base64 in a lazily imported module (inflated with `DecompressionStream`), so there is no `import.meta.url` or asset lookup. One build serves Vite, standalone pages, Bun/Node and workers.
+- JPEG (tag 7) decodes in Rust/WASM: a SIMD decoder for baseline gray, RGB and YCbCr 4:4:4/4:2:2/4:2:0, bit-exact with libjpeg-turbo, and [zune-jpeg](https://github.com/etemesi254/zune-image) for the rest. The WASM is gzipped then inlined as base64 in a lazily imported module (inflated with `DecompressionStream`), so there is no `import.meta.url` or asset lookup. One build serves Vite, standalone pages, Bun/Node and workers.
 - Aperio SVS stores RGB JPEG tiles with component ids 0,1,2 and no JFIF/Adobe marker. Decoders treat these as YCbCr. The ids are relabelled to `'R','G','B'` before decoding.
 - YCbCr JPEG decodes to RGB. `readRGB` skips its own YCbCr conversion for compression 7.
 - Deviation: `readRasters` on YCbCr JPEG also returns RGB (as libtiff RGB mode does), not raw YCbCr.
@@ -56,9 +56,9 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 | Tag | Codec | Implementation |
 |---|---|---|
 | 1 | Raw | no decode; predictor in upstream JS |
-| 5 | LZW | Rust (weezl), predictor fused |
-| 7 | JPEG | Rust (zune-jpeg); upstream JS fallback for CMYK/YCCK; 12-bit/lossless throw |
-| 8, 32946 | Deflate | Rust (miniz_oxide), predictor fused |
+| 5 | LZW | Rust, predictor fused |
+| 7 | JPEG | Rust (SIMD baseline, else zune-jpeg); upstream JS fallback for CMYK/YCCK; 12-bit/lossless throw |
+| 8, 32946 | Deflate | Rust (fdeflate), predictor fused |
 | 32773 | PackBits | Rust, predictor fused |
 | 33003, 33005, 34712 | JPEG 2000 (Aperio YCbCr / RGB, TIFF) | none built in: host registers one (below) |
 | 34887 | LERC | upstream JS |
@@ -136,7 +136,7 @@ Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engin
 
 Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is closer than upstream on every format (e.g. Huron 4 vs 49, Philips 4 vs 37).
 
-Accuracy against libjpeg-turbo (via GDAL): ≤1 LSB on RGB and SVS tiles. On 2×2-subsampled YCbCr ≤4 LSB (zune-jpeg's chroma upsampler rounds differently), where upstream's nearest-neighbour chroma reaches 11–59 LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
+Accuracy against libjpeg-turbo (via GDAL): identical on baseline JPEG, where upstream's nearest-neighbour chroma reaches 11–59 LSB on 2×2-subsampled YCbCr. Tiles that fall back to zune-jpeg (e.g. progressive) can differ by a few LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
 Size (`npm run check:size`, gzip): inlined `core` 75 KB (raw `.wasm` 74 KB). All standalone `/tiff` chunks 183 KB vs 134 KB with upstream; Pool worker 64 KB (upstream 91 KB); npm tarball 236 KB (upstream 974 KB).
 
@@ -206,4 +206,4 @@ Review the patch before applying it. Port decoder changes to `rust/`, rerun ever
 
 ## License
 
-MIT (`LICENSE`), including the upstream geotiff.js notice (© 2015 EOX IT Services GmbH). Bundled Rust crates (zune-jpeg, weezl, miniz_oxide) are MIT-compatible; notices in `LICENSE`.
+MIT (`LICENSE`), including the upstream geotiff.js notice (© 2015 EOX IT Services GmbH). Bundled Rust crates (zune-jpeg, fdeflate, simd-adler32) are MIT-compatible; notices in `LICENSE`.
