@@ -44,13 +44,11 @@ export class BlockedSource extends BaseSource {
    * @param {Object} options
    * @param {number} [options.blockSize=65536] Block size.
    * @param {number} [options.cacheSize=100] The number of blocks to cache.
-   * @param {number} [options.maxGap=0] Maximum byte gap between blocks to merge into one range request.
    */
-  constructor(source, { blockSize = 65536, cacheSize = 100, maxGap = 0 } = {}) {
+  constructor(source, { blockSize = 65536, cacheSize = 100 } = {}) {
     super();
     this.source = source;
     this.blockSize = blockSize;
-    this.maxGap = maxGap;
 
     /** @type {Map<number, number>} active fetch refcounts per blockId */
     this.pinnedBlockCounts = new Map();
@@ -273,15 +271,14 @@ export class BlockedSource extends BaseSource {
     let lastBlockId = null;
     const groups = [];
 
-    const maxGapBlocks = this.maxGap > 0 ? Math.floor(this.maxGap / this.blockSize) : 0;
     for (const blockId of sortedBlockIds) {
-      if (lastBlockId === null || blockId - lastBlockId - 1 <= maxGapBlocks) {
+      if (lastBlockId === null || lastBlockId + 1 === blockId) {
         current.push(blockId);
         lastBlockId = blockId;
       } else {
         groups.push(new BlockGroup(
           current[0] * this.blockSize,
-          (current[current.length - 1] - current[0] + 1) * this.blockSize,
+          current.length * this.blockSize,
           current,
         ));
         current = [blockId];
@@ -291,7 +288,7 @@ export class BlockedSource extends BaseSource {
 
     groups.push(new BlockGroup(
       current[0] * this.blockSize,
-      (current[current.length - 1] - current[0] + 1) * this.blockSize,
+      current.length * this.blockSize,
       current,
     ));
 

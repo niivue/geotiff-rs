@@ -18,7 +18,6 @@ import { HttpClient } from './client/http.js';
  * @typedef {Object} BlockedSourceOptions
  * @property {number} [blockSize] Block size for a BlockedSource. When not set, no blocking will be applied.
  * @property {number} [cacheSize=100] The number of blocks to cache.
- * @property {number} [maxGap=0] Maximum byte gap between blocks to merge into one range request.
  */
 
 class RemoteSource extends BaseSource {
@@ -256,11 +255,11 @@ class RemoteSource extends BaseSource {
  * @param {BlockedSourceOptions} blockedSourceOptions
  * @returns {BaseSource}
  */
-function maybeWrapInBlockedSource(source, { blockSize, cacheSize, maxGap }) {
+function maybeWrapInBlockedSource(source, { blockSize, cacheSize }) {
   if (blockSize === undefined) {
     return source;
   }
-  return new BlockedSource(source, { blockSize, cacheSize, maxGap });
+  return new BlockedSource(source, { blockSize, cacheSize });
 }
 
 /**
