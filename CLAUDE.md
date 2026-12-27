@@ -9,14 +9,14 @@
 `plan-rust.md` is the source of truth: milestones §6, owner decisions §8, execution record §9 (append commands and results). Audit history: `audit_response.md`.
 
 - Done: M0–M8. JPEG (`baseline.rs`, else zune-jpeg), LZW, Deflate (fdeflate), PackBits in Rust, predictors fused, output capped at tile size; typed-array `_readRaster` fast path. readRasters 4–14× vs upstream; browsers 5–14× on WSI.
-- One WASM module, `core` (73 KB gz), gzip+base64-inlined (inflated with DecompressionStream), loaded by `src/wasm/index.js`; Pool posts it on first need.
+- One WASM module, `core` (80 KB gz), gzip+base64-inlined (inflated with DecompressionStream), loaded by `src/wasm/index.js`; Pool posts it on first need.
 - JPEG 2000 (33003/33005/34712): no codec (owner decision 2026-11-09; hayro-jpeg2000 module removed, restorable from dbde6c8). Built-in entries throw a register-a-decoder error; hosts `addDecoder(..., false)` a decoder returning final interleaved RGB (README "JPEG 2000"). dcm2niix `output: 'samples'` fits: 33003 within 1 of OpenSlide.
 - M4 closed: 27 TIFF-based OpenSlide slides, 245 IFDs, all vendors decode, 0 JS fallbacks (`npm run bench:openslide`; reference `bench/openslide-compare.mjs` with OpenSlide `slidetool`). Larger samples not downloaded were skipped. New folders on `/Volumes/TB5/openslide` need the Finder no-preview settings.
-- Size (gz, standalone): JPEG page ~105 KB vs upstream ~33 KB (inlined core 74 KB); worker 64 KB (upstream 91). Next port ideas: `plan-rust.md` §9 "Residual optimizations" and the whole-port audit record.
+- Size (gz, standalone): JPEG page ~105 KB vs upstream ~33 KB (inlined core 81 KB); worker 64 KB (upstream 91). Next port ideas: `plan-rust.md` §9 "Residual optimizations" and the whole-port audit record.
 - M9 publish: `3.1.0-rc.0` on npm since 2026-11-10; owner publishes (`npm publish --access public --tag next`).
 - rc.2 (capped Range replies, `~/src/mono/scratch/plan-geotiff.md`): merged (PR #2), published 2026-12-15 (`latest` and `next`); results in `plan-rust.md` §9 and `audit_response.md`. NiiVue change (required with rc.2): niivue/mono PR #987 (branch `chore/geotiff-rs-rc2`, stacked on #985; retarget to main after #985 merges; worktree `~/src/mono-geotiff-cap`) (copy in gitignored `scratch/`). `test:mono`/`test:package` fail 2 on mono without it; `MONO=~/src/mono-geotiff-cap` passes. Next: bump the nv-ext-tile and demo-ext-tile pins + `bun.lock` together; offer upstream, record in `UPSTREAM`.
-- rc.3 (bounds on damaged or hostile files): published 2026-12-22 (`latest` and `next`), pinned in mono; results in `audit_response.md`.
-- rc.4 (packed and 24-bit samples, empty tiles, retries after failures, branch `fix/packed-samples`): not yet published; results in `audit_response.md`. Next: bump the mono pins.
+- rc.3 (bounds on damaged or hostile files, branch `fix/ifd-array-limits`): published 2026-12-22; results in `audit_response.md`. Mono pins: branch `chore/geotiff-rs-rc3`.
+- Speed pass (branch `perf/fast-decode-2`, on rc.3; merges with rc.4's `fix/packed-samples` with two keep-both conflicts): results in `~/src/mono/scratch/plan-geotiff-fast.md` and `audit_response.md`. Next: direct RGBA from the JPEG core so nv-ext-tile can drop `toRgba` (needs a mono change).
 - Logs: upstream opportunities `~/src/geotiff.js/plan-optimize.md`; NiiVue consumer follow-ups (transparent missing tiles, vendor tile placement) in `~/src/mono/scratch/plan-tile.md` § "Deferred: TIFF via @niivue/geotiff".
 
 ## Hard rules
@@ -31,9 +31,9 @@
 
 ## Checks
 
-- `npm test`: `cargo test` (8) + core Mocha (169) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
+- `npm test`: `cargo test` (8) + core Mocha (174) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
 - `npm run test:samples`: public Xenium (downloads ~80 MB once) and OpenSlide (streamed) images vs tifffile (`test/samples`; weekly in CI).
-- `npm run test:full` (302; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
+- `npm run test:full` (299; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
 - `npm run bench`, `bench:read`, `bench:jpeg`, `bench:openslide`, `node bench/openslide-compare.mjs <slides>`, `check:size`.
 - Codec regressions go in `test/core` via `scripts/make-core-fixtures.sh` (47×59 prime), not `test/data`.
 
@@ -43,6 +43,7 @@
 - `rust/src/baseline.rs` (SIMD, wasm32 only) decodes baseline JPEG bit-exact with libjpeg-turbo, ~1.9× zune-jpeg; it returns `None` for anything unusual or damaged and zune-jpeg decodes (scalar; h2v2 ≤4 LSB on real tiles). Acceptance: within 1 LSB of libjpeg-turbo, or no worse than upstream in max and RMS.
 - JPEG frame height capped by ImageLength for strips only; tiled frames pad to full tile. Frame size bounded by tile/strip dims at SOF.
 - YCbCr JPEG returns RGB from both `readRGB` and `readRasters`.
+- Tried and dropped: hand-written libdeflate-style inflate (~10% over fdeflate, 430 lines; kept in main checkout's `scratch/inflate-libdeflate-style.rs`), caching decoder parameters in Pool workers (no gain, desynced) or decoders per image (~5 µs per tile), LZW branchless updates (slower: serializes the loop).
 - Native browser decode and DecompressionStream were slower in all engines (WebKit wrong colours); removed. Harness in `bench/browser`.
 - Bun Pool: worker wrapper uses a Blob URL (`rollup.worker.config.js`).
 

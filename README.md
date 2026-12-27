@@ -24,14 +24,7 @@ Not a general drop-in for `geotiff`:
 - Predictors honour big-endian files: predictor 2 via upstream PR #543 (applied), predictor 3 rebuilds words in file byte order (upstream bug).
 - Damaged or hostile files: an IFD (one image's tag list) with more than 256 entries, or cut off inside them, throws. Tag values past 64 KB per IFD are deferred, so `getValue` throws for them and `loadValue` reads them. Values that run past the end of the file, and tiles that do while claiming more bytes than their pixels take, throw `Incomplete read` when read, before memory for them is reserved; they were filled with zeros over HTTP and in Node files.
 - `BitsPerSample` entries beyond `SamplesPerPixel` (Zeiss LSM writes some) are dropped when parsed. They shifted cropped reads and enlarged decoder buffers.
-- Packed unsigned integers (up to 31 bits) match GDAL in both byte orders, with one or several samples per pixel. Upstream swapped the bytes of big-endian files, misplaced all but the first sample and misread most depths over 16 bits.
-- Unsigned 24-bit integers follow GDAL's byte order: high byte first in a little-endian file, low byte first in a big-endian one (tifffile reads the latter high byte first). Predictors and signed 24-bit are refused.
-- Empty tiles take the nodata value, `nan` and `inf` included, clamped to the sample type as GDAL does, or zero without one. In unsigned 24-bit files a nodata value that rounds to more than 16777215 throws a `RangeError`. Upstream byte-swapped it in big-endian files, read those two as 0 and failed on float16.
-- A tag value whose read failed can be loaded again; upstream then returned `undefined`. A failed load of the WASM core is retried too.
-- Aborting a read no longer fails another that shares its blocks. Blocks it dropped are requested again once, however many tiles need them.
-- A one-sample image without `BitsPerSample` is read as bilevel, the TIFF 6 default. Upstream opened it, then failed to read it.
-- A failed page (IFD) request is not cached: the next `getImage` retries. Upstream kept failing for that page and later ones.
-- Deflate verifies Adler-32 on complete streams (as pako); a stream cut off at the tile-size cap is kept unverified.
+- Deflate verifies Adler-32 on complete streams (as pako); a stream cut off at the tile-size cap is kept unverified, and a truncated one throws.
 - Remote single-range reads resume capped 206 replies. While the file size is unknown, each follow-up overlaps the last byte. If only that byte comes back, the reader checks the next offset. A 416 confirms EOF. Cross-origin servers can hide that status behind a `TypeError`, so the reader retries once. If both checks fail, speculative reads return the bytes received. Tile, strip and directory reads with a declared length reject missing bytes within the known file bounds and can refetch a partial block. The block cache retains its existing zero-padding past a known EOF.
 - Custom HTTP clients should return the 416 response and report network failures with `TypeError`, as fetch and XHR do. Unblocked reads slice an allowed whole-file reply to the requested range. The Node HTTP adapter returns the exact body length and handles cancellation during the body read.
 - JPEG 2000 compressions (33003, 33005, 34712) are registered with a decoder that throws until the host registers its own: `JPEG 2000 (TIFF compression 33003) has no built-in decoder; register one with addDecoder(33003, importFn, decoderParameterFn, false)`. Upstream throws `Unknown compression method identifier`.
@@ -65,7 +58,7 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 | 50000 | ZSTD | upstream JS |
 | 50001 | WebP | upstream JS (browser native) |
 
-Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type, little-endian samples (chunky and planar) through typed-array views instead of a `DataView` call per sample. `getTileOrStrip` loads offsets and byte counts in parallel, and `BlockedSource` serves cached reads without waiting on its coalescing timer.
+Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type samples (chunky and planar; 16- and 32-bit ones in either byte order) through typed-array views instead of a `DataView` call per sample. `getTileOrStrip` loads offsets and byte counts in parallel, and `BlockedSource` serves cached reads without waiting on its coalescing timer.
 
 ## JPEG 2000
 
@@ -102,17 +95,17 @@ Pass `preferWorker = false`: registrations do not reach the default Pool workers
 
 | file (codec) | Node upstream | Node port | Bun upstream | Bun port |
 |---|---|---|---|---|
-| stripped.tiff (none, 15×u16) | 32.3 | 1.8 | 7.5 | 1.3 |
-| float32.tiff (none) | 36.4 | 1.8 | 20.2 | 1.0 |
-| interleave.tiff (none, planar) | 30.5 | 4.3 | 7.0 | 3.9 |
-| packbits.tiff | 52.5 | 3.0 | 44.3 | 3.0 |
-| lzw.tiff | 152.8 | 24.3 | 138.2 | 27.1 |
-| lzw_predictor.tiff | 148.1 | 24.4 | 131.9 | 26.1 |
-| tiledplanarlzw.tiff (LZW, planar) | 154.6 | 38.4 | 121.9 | 35.5 |
-| deflate.tiff | 79.8 | 19.2 | 54.1 | 19.3 |
-| deflate_predictor_tiled.tiff | 78.4 | 20.7 | 56.4 | 20.5 |
-| float32zstd.tiff (zstd, JS) | 49.5 | 15.2 | 50.4 | 15.7 |
-| CMU-1-Small-Region.svs (JPEG) | 393.9 | 30.4 | 246.5 | 28.0 |
+| stripped.tiff (none, 15×u16) | 31.9 | 1.8 | 7.4 | 1.7 |
+| float32.tiff (none) | 35.8 | 1.9 | 20.1 | 1.3 |
+| interleave.tiff (none, planar) | 30.5 | 5.3 | 7.0 | 3.6 |
+| packbits.tiff | 52.4 | 2.5 | 46.9 | 2.6 |
+| lzw.tiff | 157.2 | 13.5 | 151.6 | 13.6 |
+| lzw_predictor.tiff | 151.8 | 13.0 | 141.2 | 13.7 |
+| tiledplanarlzw.tiff (LZW, planar) | 154.6 | 23.3 | 121.9 | 20.7 |
+| deflate.tiff | 85.7 | 16.8 | 58.1 | 15.3 |
+| deflate_predictor_tiled.tiff | 81.6 | 17.3 | 59.2 | 16.7 |
+| float32zstd.tiff (zstd, JS) | 50.5 | 15.8 | 52.4 | 16.1 |
+| CMU-1-Small-Region.svs (JPEG) | 409.4 | 18.0 | 250.2 | 15.9 |
 
 Through `BlockedSource`, 130 cached single-tile `readRGB` calls on `CMU-1-Small-Region.svs` drop from 185 ms to 28.6 ms (6.5×), and cold whole-image Range fetches drop from 18 to 1.
 
@@ -122,15 +115,15 @@ Isolated per-tile decode of 130 tiles from `CMU-1-Small-Region.svs` (240×240), 
 
 | Runtime | upstream jpeg.js | port (Rust) |
 |---|---|---|
-| Node 26.13 | 1.89 | 0.23 |
-| Bun 1.4.0 | 1.21 | 0.20 |
-| Chromium 156 main / worker | 1.79 / 1.73 | 0.20 / 0.21 |
-| Firefox 157 main / worker | 1.98 / 1.95 | 0.23 / 0.23 |
-| WebKit 27.2 main / worker | 1.10 / 1.10 | 0.21 / 0.20 |
+| Node 26.13 | 1.57 | 0.12 |
+| Bun 1.4.0 | 1.28 | 0.11 |
+| Chromium 156 main / worker | 1.79 / 1.73 | 0.11 / 0.11 |
+| Firefox 157 main / worker | 1.98 / 1.95 | 0.12 / 0.13 |
+| WebKit 27.2 main / worker | 1.10 / 1.10 | 0.10 / 0.10 |
 
-End to end, `readRGB` of the full 2220×2967 level: Node 398 → 30.0 ms (13.3×), Bun 189 → 28.4 ms (6.7×).
+End to end, `readRGB` of the full 2220×2967 level: Node 395 → 17.3 ms (22.8×), Bun 197 → 16.1 ms (12.2×).
 
-Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox / WebKit: SVS 397 → 29 / 302 → 35 / 240 → 30; LZW 132 → 26 / 129 → 42 / 112 → 28; Deflate 77 → 19 / 61 → 33 / 28 → 20. `DecompressionStream` was slower than the Rust Deflate in all three, even with every block in flight.
+Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox / WebKit: SVS 407 → 17 / 306 → 21 / 255 → 17; LZW 141 → 13 / 132 → 19 / 122 → 14; Deflate 84 → 17 / 63 → 25 / 31 → 15. `DecompressionStream` was slower than the Rust Deflate in all three, even with every block in flight.
 
 Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engine, and WebKit decoded it with wrong colours, so it was removed. The harness remains in `bench/browser`.
 
@@ -138,7 +131,7 @@ Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's
 
 Accuracy against libjpeg-turbo (via GDAL): identical on baseline JPEG, where upstream's nearest-neighbour chroma reaches 11–59 LSB on 2×2-subsampled YCbCr. Tiles that fall back to zune-jpeg (e.g. progressive) can differ by a few LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size (`npm run check:size`, gzip): inlined `core` 75 KB (raw `.wasm` 74 KB). All standalone `/tiff` chunks 183 KB vs 134 KB with upstream; Pool worker 64 KB (upstream 91 KB); npm tarball 236 KB (upstream 974 KB).
+Size (`npm run check:size`, gzip): inlined `core` 81 KB (raw `.wasm` 80 KB). All standalone `/tiff` chunks 198 KB vs 141 KB with upstream; Pool worker 64 KB (upstream 91 KB); npm tarball 250 KB (upstream 974 KB).
 
 ## Setup
 
@@ -175,7 +168,7 @@ To add one, describe it in `test/samples/samples.json` (a file inside a zip need
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 177 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (8 Rust + 174 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
 | `npm run test:samples` | public images that show edge cases, against tifffile (below) |
 | `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (302) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
