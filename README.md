@@ -58,7 +58,7 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 | 50000 | ZSTD | upstream JS |
 | 50001 | WebP | upstream JS (browser native) |
 
-Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies byte-aligned, single-type samples (chunky and planar; 16- and 32-bit ones in either byte order) through typed-array views instead of a `DataView` call per sample. `getTileOrStrip` loads offsets and byte counts in parallel, and `BlockedSource` serves cached reads without waiting on its coalescing timer.
+Rust codecs cap output at the tile's byte size (decompression bombs allocate one tile). Predictors 2 and 3 run in the same WASM call; unsupported predictor layouts throw upstream's errors. Photometric conversions are upstream JS. Window assembly (`_readRaster`) copies whole-byte or unpacked single-type samples (chunky and planar; 16- and 32-bit ones in either byte order) through typed-array views instead of a `DataView` call per sample. `getTileOrStrip` loads offsets and byte counts in parallel, and `BlockedSource` coalesces requests without a timer.
 
 ## JPEG 2000
 
@@ -107,7 +107,7 @@ Pass `preferWorker = false`: registrations do not reach the default Pool workers
 | float32zstd.tiff (zstd, JS) | 50.5 | 15.8 | 52.4 | 16.1 |
 | CMU-1-Small-Region.svs (JPEG) | 409.4 | 18.0 | 250.2 | 15.9 |
 
-Through `BlockedSource`, 130 cached single-tile `readRGB` calls on `CMU-1-Small-Region.svs` drop from 185 ms to 28.6 ms (6.5×), and cold whole-image Range fetches drop from 18 to 1.
+Through `BlockedSource`, 108 cached single-tile `readRGB` calls on `CMU-1-Small-Region.svs` take 13.8 ms against upstream's 479 ms, and cold whole-image Range fetches drop from 18 to 1.
 
 ## JPEG benchmark
 
@@ -127,7 +127,7 @@ Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox 
 
 Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engine, and WebKit decoded it with wrong colours, so it was removed. The harness remains in `bench/browser`.
 
-Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is closer than upstream on every format (e.g. Huron 4 vs 49, Philips 4 vs 37).
+Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is closer than upstream on every format (e.g. Huron 4 vs 49, Philips 4 vs 37; measured before the bit-exact baseline decoder).
 
 Accuracy against libjpeg-turbo (via GDAL): identical on baseline JPEG, where upstream's nearest-neighbour chroma reaches 11–59 LSB on 2×2-subsampled YCbCr. Tiles that fall back to zune-jpeg (e.g. progressive) can differ by a few LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
@@ -142,7 +142,7 @@ Size (`npm run check:size`, gzip): inlined `core` 81 KB (raw `.wasm` 80 KB). All
 - Playwright browsers: `npx playwright install chromium firefox webkit`
 - Pinned upstream for comparisons: clone geotiff.js at `v3.1.0` into `.upstream`, then `npm ci && npm run build` there.
 
-Core fixtures (`test/core`, ~65 files incl. JPEG references, ~0.5 MB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; big-endian predictor and deferred-array files; CMYK JPEG (JS fallback); JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image) with libjpeg-turbo references; a lossless JPEG 2000 codestream and a 33005 TIFF (fed to stub decoders); a 16-bit gray 34712 TIFF in both byte orders (decoded by dcm2niix). Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, OpenJPEG `opj_compress`, uv).
+Core fixtures (`test/core`, ~65 files incl. JPEG references, ~0.5 MB, checked in): 47×59 (prime, so tiles, strips, MCUs and 1-bit rows end partially) Tux. zip/lzw/packbits on rgb, gray, 1-bit and rgba; predictor 2 and tiled on the 8-bit layouts; u16, i16, u32, f32, f64 with predictor (2, or 3 for floats) and tiled; premultiplied rgba; LERC for rgb and gray; big-endian predictor and deferred-array files; CMYK JPEG (JS fallback); JPEG (YCbCr and RGB, strips, 16×16 tiles, one tile larger than the image, 4:2:2 with restart markers) with libjpeg-turbo references; a lossless JPEG 2000 codestream and a 33005 TIFF (fed to stub decoders); a 16-bit gray 34712 TIFF in both byte orders (decoded by dcm2niix). Regenerate with `scripts/make-core-fixtures.sh` (ImageMagick, libtiff, GDAL, OpenJPEG `opj_compress`, uv).
 
 Large fixtures for `test:full` and benchmarks (gitignored, ~380 MB):
 
@@ -168,9 +168,9 @@ To add one, describe it in `test/samples/samples.json` (a file inside a zip need
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (8 Rust + 174 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (8 Rust + 175 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
 | `npm run test:samples` | public images that show edge cases, against tifffile (below) |
-| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (302) |
+| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (300) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
 | `npm run test:browser` | `readRasters` (JPEG, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
