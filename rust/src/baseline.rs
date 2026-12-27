@@ -50,10 +50,10 @@ fn extend(magnitude: u32, size: u32) -> i32 {
 }
 
 impl Huffman {
-    /// `None` for magnitudes past baseline's 11 (DC) or 10 (AC) bits, which keeps
-    /// two symbols within one refill.
+    /// `None` for symbols outside baseline's: magnitudes past 11 (DC) or 10 (AC)
+    /// bits, so two symbols fit one refill, or a zero run without a coefficient.
     fn new(counts: &[u8], symbols: &[u8], max_size: u8) -> Option<Self> {
-        if symbols.iter().any(|symbol| symbol & 15 > max_size) {
+        if symbols.iter().any(|symbol| symbol & 15 > max_size || matches!(symbol, 0x10..=0xE0 if symbol & 15 == 0)) {
             return None;
         }
         let mut table =

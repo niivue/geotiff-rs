@@ -131,9 +131,9 @@ fn lzw(input: &[u8], out: &mut [u8], cap: usize) -> Result<usize, Error> {
 }
 
 fn inflate(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    // Checks the Adler-32 of a complete stream. One cut off by the tile-size cap
-    // or by the end of its input is kept ("more input" set, or that is an error).
-    match Decompressor::new().read(input, out, 0, false) {
+    // A stream cut off by the tile-size cap is kept, unverified; otherwise its
+    // Adler-32 is checked and a truncated stream is an error.
+    match Decompressor::new().read(input, out, 0, true) {
         Ok((_, written)) => Ok(written),
         Err(_) => Err(Error::Malformed),
     }
@@ -245,7 +245,7 @@ mod tests {
         let zlib = miniz_oxide::deflate::compress_to_vec_zlib(&[7u8; 1000], 6);
         assert_eq!(decode(8, &zlib, 4096).unwrap(), vec![7u8; 1000]);
         assert_eq!(decode(8, &zlib, 10).unwrap(), vec![7u8; 10]);
-        assert_eq!(decode(8, &zlib[..zlib.len() - 4], 4096).unwrap(), vec![7u8; 1000]); // checksum cut off
+        assert_eq!(decode(8, &zlib[..zlib.len() - 4], 4096).unwrap_err(), Error::Malformed); // truncated
         assert_eq!(decode(8, &[0x78, 0x9C, 0xFF, 0xFF], 10).unwrap_err(), Error::Malformed);
         let mut corrupt = miniz_oxide::deflate::compress_to_vec_zlib(&[7u8; 16], 0);
         corrupt[7] = 99; // a stored byte: still parses, checksum no longer matches

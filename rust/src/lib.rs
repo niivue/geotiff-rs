@@ -51,9 +51,6 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 
 #[no_mangle]
 pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
-    if len == 0 {
-        return;
-    }
     // SAFETY: single-threaded WASM.
     unsafe {
         let scratch = &mut *std::ptr::addr_of_mut!(SCRATCH);
@@ -61,6 +58,9 @@ pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
             if scratch.capacity() > MAX_SCRATCH {
                 *scratch = Vec::new();
             }
+            return;
+        }
+        if len == 0 {
             return;
         }
         // SAFETY: ptr/len came from `alloc`.
@@ -86,8 +86,10 @@ pub extern "C" fn decode_tile(
     // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
     let scratch = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH) };
-    if scratch.len() < max_len + codecs::SLACK {
-        scratch.resize(max_len + codecs::SLACK, 0);
+    // Saturates: a hostile 4 GB tile must fail to allocate, not wrap to a small buffer.
+    let needed = max_len.saturating_add(codecs::SLACK);
+    if scratch.len() < needed {
+        scratch.resize(needed, 0);
     }
     match codecs::decode_into(compression, input, scratch, max_len) {
         Ok(written) => {
@@ -99,12 +101,7 @@ pub extern "C" fn decode_tile(
                 stride,
                 little_endian != 0,
             );
-            let out_ptr = if written == 0 {
-                std::ptr::NonNull::dangling().as_ptr()
-            } else {
-                scratch.as_ptr() as *mut u8
-            };
-            unsafe { RESULT = [out_ptr as u32, written as u32, 0, 0, 0] };
+            unsafe { RESULT = [scratch.as_ptr() as u32, written as u32, 0, 0, 0] };
             0
         }
         Err(e) => {

@@ -36,6 +36,8 @@ pub fn decode_into(
     if scratch.len() < out_len {
         scratch.resize(out_len, 0);
     }
+    // zune returns some damaged frames without writing every row: no earlier tile may show.
+    scratch[..out_len].fill(0);
     decoder.decode_into(&mut scratch[..out_len]).map_err(|_| Error::Malformed)?;
     Ok((out_len, w, h, comps))
 }

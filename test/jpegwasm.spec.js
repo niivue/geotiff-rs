@@ -73,6 +73,17 @@ describe('JPEG (Rust core)', () => {
     expect(callDecoder(core, 'decode_jpeg', jpeg, 16, 16).width).to.equal(16);
   });
 
+  it('shows nothing of the previous tile in a damaged one', async () => {
+    const jpeg = readFileSync('test/core/restart_422.jpg');
+    // A DRI and EOI inside the entropy data: zune-jpeg leaves the remaining rows unwritten.
+    const cut = jpeg.length - 900;
+    const damaged = new Uint8Array(Buffer.concat([jpeg.subarray(0, cut), Buffer.from([0xFF, 0xDD, 0, 4, 0, 0, 0xFF, 0xD9])]));
+    const core = await getCore();
+    callDecoder(core, 'decode_jpeg', new Uint8Array(jpeg), 47, 59);
+    const { data } = callDecoder(core, 'decode_jpeg', damaged, 47, 59);
+    expect(new Set(data.subarray(-47 * 3))).to.deep.equal(new Set([0]));
+  });
+
   it('throws on a frame larger than its tile instead of falling back', async () => {
     const { dir, tile } = await firstTile();
     const decoder = await getDecoder(7, { ...(await getDecoderParameters(7, dir)), tileWidth: 8, tileHeight: 8 });
