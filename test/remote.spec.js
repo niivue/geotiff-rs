@@ -98,6 +98,21 @@ describe('RemoteSource: short 206 replies', () => {
     });
   }
 
+  it('retries a page after a failed request, for it and later pages', async () => {
+    const looped = bytes.slice(0);
+    new DataView(looped).setUint32(2572, 2330, true); // next IFD = itself, so page 1 exists
+    for (const name of ['TypeError', 'AbortError']) {
+      const client = new CappedClient(4096, true, false, looped);
+      const tiff = await fromCustomClient(client, { blockSize: 512 });
+      const request = client.request.bind(client);
+      client.request = async () => { throw Object.assign(new Error('dropped'), { name }); };
+      await rejects(Promise.all([tiff.getImage(0), tiff.getImage(1)]));
+      client.request = request;
+      const [a, b] = await Promise.all([tiff.getImage(1), tiff.getImage(1)]);
+      expect(a.fileDirectory).to.equal(b.fileDirectory);
+    }
+  });
+
   it('requires an exposed 416 to report an unsatisfied range', async () => {
     const client = new CappedClient(100, false, true);
     const request = client.request.bind(client);
@@ -107,16 +122,33 @@ describe('RemoteSource: short 206 replies', () => {
     await rejects(fromCustomClient(client, { blockSize: undefined }), /Inconsistent file size/);
   });
 
-  it('an abort with a TypeError reason during a confirmation is not EOF', async () => {
+  it('an abort with a TypeError reason is not EOF, and spares a read sharing its blocks', async () => {
     const client = new CappedClient(100, false, true);
     const tiff = await fromCustomClient(client, { blockSize: 512 });
     const image = await tiff.getImage();
     client.controller = new AbortController();
     client.abortAt = 1100; // a confirmation inside the first tile read
-    await rejects(image.readRasters({ interleave: true, signal: client.controller.signal }));
-    // Its own live signal: upstream retries blocks dropped by another read's abort only then.
-    const fresh = new AbortController().signal;
-    expect(await image.readRasters({ interleave: true, signal: fresh })).to.deep.equal(want);
+    const aborted = rejects(image.readRasters({ interleave: true, signal: client.controller.signal }));
+    expect(await image.readRasters({ interleave: true })).to.deep.equal(want);
+    await aborted;
+  });
+
+  it('tiles that lose one block to an abort share its retry', async () => {
+    const client = new CappedClient(4096, true);
+    const image = await (await fromCustomClient(client, { blockSize: 1024 })).getImage();
+    const request = client.request.bind(client);
+    client.request = async (opts) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return request(opts);
+    };
+    client.ranges = [];
+    const controller = new AbortController();
+    const aborted = rejects(image.readRasters({ signal: controller.signal }));
+    const kept = image.readRasters({ interleave: true });
+    setTimeout(() => controller.abort(), 2);
+    expect(await kept).to.deep.equal(want);
+    await aborted;
+    expect(client.ranges).to.deep.equal([...new Set(client.ranges)]);
   });
 
   it('two drops on a confirmation fail the tile read, and a later read recovers', async () => {

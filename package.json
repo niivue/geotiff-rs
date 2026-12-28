@@ -1,6 +1,6 @@
 {
   "name": "@niivue/geotiff-rs",
-  "version": "3.1.0-rc.3",
+  "version": "3.1.0-rc.4",
   "description": "Read-only port of the geotiff.js 3.1 read API with Rust/WASM decoders (JPEG, LZW, Deflate, PackBits); writer unsupported; JPEG 2000 via a host-registered decoder",
   "repository": {
     "type": "git",

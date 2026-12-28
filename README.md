@@ -9,7 +9,7 @@ Not a general drop-in for `geotiff`:
 - Scope is NiiVue's TIFF/SVS read path; see [Compatibility limits](#compatibility-limits).
 
 ```json
-"dependencies": { "geotiff": "npm:@niivue/geotiff-rs@3.1.0-rc.3" }
+"dependencies": { "geotiff": "npm:@niivue/geotiff-rs@3.1.0-rc.4" }
 ```
 
 ## Differences from upstream
@@ -24,6 +24,13 @@ Not a general drop-in for `geotiff`:
 - Predictors honour big-endian files: predictor 2 via upstream PR #543 (applied), predictor 3 rebuilds words in file byte order (upstream bug).
 - Damaged or hostile files: an IFD (one image's tag list) with more than 256 entries, or cut off inside them, throws. Tag values past 64 KB per IFD are deferred, so `getValue` throws for them and `loadValue` reads them. Values that run past the end of the file, and tiles that do while claiming more bytes than their pixels take, throw `Incomplete read` when read, before memory for them is reserved; they were filled with zeros over HTTP and in Node files.
 - `BitsPerSample` entries beyond `SamplesPerPixel` (Zeiss LSM writes some) are dropped when parsed. They shifted cropped reads and enlarged decoder buffers.
+- Packed unsigned integers (up to 31 bits) match GDAL in both byte orders, with one or several samples per pixel. Upstream swapped the bytes of big-endian files, misplaced all but the first sample and misread most depths over 16 bits.
+- Unsigned 24-bit integers follow GDAL's byte order: high byte first in a little-endian file, low byte first in a big-endian one (tifffile reads the latter high byte first). Predictors and signed 24-bit are refused.
+- Empty tiles take the nodata value, `nan` and `inf` included, clamped to the sample type as GDAL does, or zero without one. In unsigned 24-bit files a nodata value that rounds to more than 16777215 throws a `RangeError`. Upstream byte-swapped it in big-endian files, read those two as 0 and failed on float16.
+- A tag value whose read failed can be loaded again; upstream then returned `undefined`. A failed load of the WASM core is retried too.
+- Aborting a read no longer fails another that shares its blocks. Blocks it dropped are requested again once, however many tiles need them.
+- A one-sample image without `BitsPerSample` is read as bilevel, the TIFF 6 default. Upstream opened it, then failed to read it.
+- A failed page (IFD) request is not cached: the next `getImage` retries. Upstream kept failing for that page and later ones.
 - Deflate verifies Adler-32 on complete streams (as pako); a stream cut off at the tile-size cap is kept unverified.
 - Remote single-range reads resume capped 206 replies. While the file size is unknown, each follow-up overlaps the last byte. If only that byte comes back, the reader checks the next offset. A 416 confirms EOF. Cross-origin servers can hide that status behind a `TypeError`, so the reader retries once. If both checks fail, speculative reads return the bytes received. Tile, strip and directory reads with a declared length reject missing bytes within the known file bounds and can refetch a partial block. The block cache retains its existing zero-padding past a known EOF.
 - Custom HTTP clients should return the 416 response and report network failures with `TypeError`, as fetch and XHR do. Unblocked reads slice an allowed whole-file reply to the requested range. The Node HTTP adapter returns the exact body length and handles cancellation during the body read.
@@ -41,7 +48,7 @@ abort, custom clients, BigTIFF). Not supported, as in upstream unless noted:
 - NDPI pyramids are single-JPEG strips, not tiles; nv-ext-tile rejects them.
 - The writer (`writeArrayBuffer`): still exported, untested and unsupported.
 - Pool works in browsers, Node and Bun (upstream hangs in Bun).
-- Missing tiles (TileByteCounts 0, e.g. Philips sparse slides) read as zeros (black); OpenSlide shows them transparent.
+- Missing tiles (TileByteCounts 0, e.g. Philips sparse slides) read as the nodata value, else zeros (black); OpenSlide shows them transparent.
 - Vendor tile placement (Ventana BIF joints, Trestle overlaps, Leica SCN offsets, NDPI virtual tiles) is consumer logic; raw tiles decode.
 
 ## Codecs
@@ -168,9 +175,9 @@ To add one, describe it in `test/samples/samples.json` (a file inside a zip need
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 169 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (7 Rust + 177 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
 | `npm run test:samples` | public images that show edge cases, against tifffile (below) |
-| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (294) |
+| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (302) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
 | `npm run test:browser` | `readRasters` (JPEG, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
