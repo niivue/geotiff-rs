@@ -88,6 +88,10 @@ export function applyPredictor(block, predictor, width, height, bitsPerSample,
     }
   }
 
+  if (predictor === 3 && bitsPerSample[0] === 24) {
+    throw new Error('Predictor 3 not allowed with 24 bits per sample.');
+  }
+
   const bytesPerSample = bitsPerSample[0] / 8;
   const stride = planarConfiguration === 2 ? 1 : bitsPerSample.length;
 

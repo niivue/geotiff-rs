@@ -3,7 +3,7 @@ import { readFileSync } from 'fs';
 import { fromArrayBuffer } from '../dist-module/geotiff.js';
 import { getDecoder, getDecoderParameters } from '../dist-module/compression/index.js';
 import { spliceJpeg } from '../dist-module/compression/jpegwasm.js';
-import { callDecoder, getCore } from '../dist-module/wasm/index.js';
+import { callDecoder, ErrorCode, getCore } from '../dist-module/wasm/index.js';
 
 // RGB JPEG in 16x16 tiles with shared JPEGTables (test/core, checked in).
 async function firstTile() {
@@ -71,6 +71,12 @@ describe('JPEG (Rust core)', () => {
     }
     expect(callDecoder(core, 'decode_jpeg', jpeg, 8, 16)).to.equal(1); // frame wider than the tile
     expect(callDecoder(core, 'decode_jpeg', jpeg, 16, 16).width).to.equal(16);
+  });
+
+  it('rejects a DC Huffman symbol with a zero run', async () => {
+    const jpeg = new Uint8Array(readFileSync('test/core/restart_422.jpg'));
+    jpeg[200] = 0x43;
+    expect(callDecoder(await getCore(), 'decode_jpeg', jpeg, 47, 59)).to.equal(ErrorCode.Malformed);
   });
 
   it('shows nothing of the previous tile in a damaged one', async () => {

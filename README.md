@@ -28,10 +28,10 @@ Not a general drop-in for `geotiff`:
 - Unsigned 24-bit integers follow GDAL's byte order: high byte first in a little-endian file, low byte first in a big-endian one (tifffile reads the latter high byte first). Predictors and signed 24-bit are refused.
 - Empty tiles take the nodata value, `nan` and `inf` included, clamped to the sample type as GDAL does, or zero without one. In unsigned 24-bit files a nodata value that rounds to more than 16777215 throws a `RangeError`. Upstream byte-swapped it in big-endian files, read those two as 0 and failed on float16.
 - A tag value whose read failed can be loaded again; upstream then returned `undefined`. A failed load of the WASM core is retried too.
-- Aborting a read no longer fails another that shares its blocks. Blocks it dropped are requested again once, however many tiles need them.
+- Aborting a read, for whatever reason, no longer fails another that shares its blocks or a cached tile. Blocks it dropped are requested again once, however many tiles need them.
 - A one-sample image without `BitsPerSample` is read as bilevel, the TIFF 6 default. Upstream opened it, then failed to read it.
-- A failed page (IFD) request is not cached: the next `getImage` retries. Upstream kept failing for that page and later ones.
-- Deflate verifies Adler-32 on complete streams (as pako); a stream cut off at the tile-size cap is kept unverified, and a truncated one throws.
+- A failed page (IFD) request is not cached: the next `getImage` retries it and keeps the pages already read. Upstream kept failing for that page and later ones.
+- Deflate verifies Adler-32 on complete streams (as pako); one longer than the tile is cut there and kept unverified, and a truncated one throws, even if only its checksum is cut.
 - Remote single-range reads resume capped 206 replies. While the file size is unknown, each follow-up overlaps the last byte. If only that byte comes back, the reader checks the next offset. A 416 confirms EOF. Cross-origin servers can hide that status behind a `TypeError`, so the reader retries once. If both checks fail, speculative reads return the bytes received. Tile, strip and directory reads with a declared length reject missing bytes within the known file bounds and can refetch a partial block. The block cache retains its existing zero-padding past a known EOF.
 - Custom HTTP clients should return the 416 response and report network failures with `TypeError`, as fetch and XHR do. Unblocked reads slice an allowed whole-file reply to the requested range. The Node HTTP adapter returns the exact body length and handles cancellation during the body read.
 - JPEG 2000 compressions (33003, 33005, 34712) are registered with a decoder that throws until the host registers its own: `JPEG 2000 (TIFF compression 33003) has no built-in decoder; register one with addDecoder(33003, importFn, decoderParameterFn, false)`. Upstream throws `Unknown compression method identifier`.
@@ -85,7 +85,7 @@ class Jpeg2000Decoder extends BaseDecoder {
 addDecoder([33003, 33005, 34712], async () => Jpeg2000Decoder, undefined, false);
 ```
 
-`decodeBlock` returns **final RGB** (or gray). geotiff-rs applies no colour conversion afterwards: Aperio files tag these tiles `Photometric = RGB`, and `readRGB` also skips `fromYCbCr` for these compressions if a file says YCbCr. The decoder owns all colour work:
+`decodeBlock` returns **final RGB** (or gray). geotiff-rs applies no colour conversion afterwards: Aperio files tag these tiles `Photometric = RGB`, and `readRGB` also skips `fromYCbCr` for these compressions if a file says YCbCr. `readRasters` and `readRGB` copy the result, so a decoder may keep its buffer. The decoder owns all colour work:
 
 - **33003** (Aperio YCbCr): 3 components, Cb and Cr at half width (dx 2, dy 1), no MCT. The decoder upsamples chroma and converts YCbCr to RGB (BT.601 full range, OpenSlide's tables; OpenSlide repeats each chroma sample).
 - **33005** (Aperio RGB): 3 full-size components with MCT; the decoder's inverse MCT yields RGB.
@@ -175,9 +175,9 @@ To add one, describe it in `test/samples/samples.json` (a file inside a zip need
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (8 Rust + 183 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (8 Rust + 184 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
 | `npm run test:samples` | public images that show edge cases, against tifffile (below) |
-| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (308) |
+| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (309) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
 | `npm run test:browser` | `readRasters` (JPEG, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |

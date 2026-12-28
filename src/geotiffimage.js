@@ -7,7 +7,7 @@ import findTagsByName from 'xml-utils/find-tags-by-name'; // eslint-disable-line
 
 import { photometricInterpretations, ExtraSamplesValues, resolveTag } from './globals.js';
 import { fromWhiteIsZero, fromBlackIsZero, fromPalette, fromCMYK, fromYCbCr, fromCIELab } from './rgb.js';
-import { getDecoder, getDecoderParameters } from './compression/index.js';
+import { getDecoder, getDecoderParameters, wasmModuleFor } from './compression/index.js';
 import { resample, resampleInterleaved } from './resample.js';
 import { AbortError } from './utils.js';
 import { fetchExact } from './source/fetchexact.js';
@@ -583,14 +583,16 @@ class GeoTIFFImage {
 
       // set the cache; a failed (e.g. aborted) request is evicted so a later read retries
       if (tiles !== null) {
-        tiles[index] = request;
-        const pending = /** @type {Promise<unknown>} */ (request);
         const slot = /** @type {number} */ (index);
-        pending.catch(() => {
-          if (tiles[slot] === pending) {
+        const shared = request.catch((error) => {
+          if (tiles[slot] === shared) {
             delete tiles[slot];
           }
+          // fetch rejects with the abort reason, whatever its type: readers sharing the tile must know to retry
+          throw signal?.aborted ? new AbortError('Request aborted') : error;
         });
+        shared.catch(() => {}); // it may have no other reader
+        tiles[slot] = shared;
       }
     } else {
       // A cached or in-flight request: this caller keeps its own cancellation.
@@ -999,23 +1001,25 @@ class GeoTIFFImage {
           const tile = await this.getTileOrStrip(tx, ty, samples[0], poolOrDecoder, signal);
           const expectedElems = numPixels * samples.length;
           const expectedBytes = expectedElems * SourceArray.BYTES_PER_ELEMENT;
-          if (tile.data.byteLength >= expectedBytes) {
-            // Padding past the pixels is cut, not kept alive by the view. Raw data may be the source's own buffer.
-            const data = /** @type {ArrayBuffer} */ (
-              compression !== 1 && tile.data.byteLength === expectedBytes ? tile.data : tile.data.slice(0, expectedBytes));
-            if (swapBytes) {
-              const ViewArray = sampleBits === 16 ? Uint16Array : Uint32Array;
-              const view = new ViewArray(data);
-              copySwapped(view, 0, 1, view, 0, 1, expectedElems);
-            }
-            const arr = new SourceArray(data);
-            /** @type {ReadRasterResult} */
-            const out = interleave ? arr : [arr];
-            out.width = imageWindowWidth;
-            out.height = imageWindowHeight;
-            return out;
+          if (tile.data.byteLength < expectedBytes) {
+            throw new RangeError('Decoded tile is shorter than its pixels');
           }
-          // Truncated tile: fall through to _readRaster -> copySlow so it throws RangeError as upstream.
+          // Only the core's buffers are known to be ours: raw data may be the source's, and a registered
+          // decoder may keep its own. Padding past the pixels is cut, not kept alive by the view.
+          const data = /** @type {ArrayBuffer} */ (
+            wasmModuleFor(compression) && tile.data.byteLength === expectedBytes
+              ? tile.data : tile.data.slice(0, expectedBytes));
+          if (swapBytes) {
+            const ViewArray = sampleBits === 16 ? Uint16Array : Uint32Array;
+            const view = new ViewArray(data);
+            copySwapped(view, 0, 1, view, 0, 1, expectedElems);
+          }
+          const arr = new SourceArray(data);
+          /** @type {ReadRasterResult} */
+          const out = interleave ? arr : [arr];
+          out.width = imageWindowWidth;
+          out.height = imageWindowHeight;
+          return out;
         }
       }
     }

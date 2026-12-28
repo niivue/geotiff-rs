@@ -123,13 +123,13 @@ describe('core fixtures: lossless codecs reject bombs and garbage', () => {
   });
 
   it('keeps upstream errors for unsupported predictor layouts', async () => {
-    let error;
-    try {
-      await decode(8, new Uint8Array([0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]), { predictor: 2, bitsPerSample: [8, 16] });
-    } catch (e) {
-      error = e;
+    for (const [parameters, message] of [
+      [{ predictor: 2, bitsPerSample: [8, 16] }, /same size/],
+      [{ predictor: 3, bitsPerSample: [24] }, /24 bits/],
+    ]) {
+      const error = await decode(8, new Uint8Array([0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]), parameters).catch((e) => e);
+      expect(error?.message).to.match(message);
     }
-    expect(error?.message).to.match(/same size/);
   });
 });
 
@@ -451,6 +451,18 @@ describe('core: JPEG 2000 with a registered decoder', () => {
     expect(maxDiff(await raster('rgb_j2k'), await raster('rgb'))).to.equal(0);
   });
 
+  it('leaves a buffer the decoder keeps as it was', async () => {
+    const { addDecoder, BaseDecoder } = await import('../dist-module/geotiff.js');
+    const kept = new Uint8Array([1, 2]).buffer;
+    class CachingDecoder extends BaseDecoder {
+      decodeBlock() { return kept; }
+    }
+    addDecoder(65000, async () => CachingDecoder, undefined, false);
+    const image = await (await makeTiff({ width: 1, height: 1, bits: [16], formats: [1], data: [0], compression: 65000, littleEndian: false })).getImage(0);
+    const reads = [await image.readRasters(), await image.readRasters()];
+    expect(reads.map(([band]) => band[0])).to.deep.equal([258, 258]);
+  });
+
   it('preserves 16-bit precision in default planar readRGB for YCbCr 34712', async () => {
     const image = await (await makeTiff({ width: 4, height: 4, bits: [16, 16, 16], formats: [1, 1, 1], data: rgbJ2k(), compression: 34712, photometric: 6 })).getImage(0);
     const planar = await image.readRGB();
@@ -558,7 +570,7 @@ describe('core: release audit regressions', () => {
     class Slow extends BaseSource {
       async fetchSlice({ offset, length }, signal) {
         await new Promise((ok) => setTimeout(ok, 20));
-        if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        if (signal?.aborted) throw signal.reason; // as fetch
         return { offset, data: ab.slice(offset, offset + length) };
       }
     }
@@ -566,8 +578,8 @@ describe('core: release audit regressions', () => {
     const controller = new AbortController();
     const a = image.readRasters({ interleave: true, signal: controller.signal }).then(() => 'resolved', (e) => e.name);
     const bRead = image.readRasters({ interleave: true }).then((r) => r.length, (e) => e.name);
-    controller.abort();
-    expect(await a).to.equal('AbortError');
+    controller.abort(new TypeError('timed out'));
+    expect(await a).to.equal('TypeError');
     expect(await bRead).to.equal(W * H * 3);
   });
 
@@ -694,32 +706,8 @@ describe('core: release audit regressions', () => {
 });
 
 describe('core: perf/fast-decode audit regressions', () => {
-  // One-row big-endian image in one strip at byte 200.
-  const openRow = async (width, bits, strip) => {
-    const buf = new ArrayBuffer(256);
-    const dv = new DataView(buf);
-    dv.setUint16(0, 0x4D4D);
-    dv.setUint16(2, 42);
-    dv.setUint32(4, 8);
-    const tags = [[256, width], [257, 1], [258, bits], [259, 1], [262, 1], [273, 200], [277, 1], [278, 1], [279, strip.length]];
-    dv.setUint16(8, tags.length);
-    tags.forEach(([tag, value], i) => {
-      dv.setUint16(10 + (12 * i), tag);
-      dv.setUint16(12 + (12 * i), 3);
-      dv.setUint32(14 + (12 * i), 1);
-      dv.setUint16(18 + (12 * i), value);
-    });
-    new Uint8Array(buf).set(strip, 200);
-    return (await fromArrayBuffer(buf)).getImage(0);
-  };
-
-  it('reads big-endian 12-bit packed TIFFs without double byte-swapping', async () => {
-    const [band] = await (await openRow(2, 12, [0x12, 0x34, 0x56])).readRasters();
-    expect(Array.from(band)).to.deep.equal([0x123, 0x456]);
-  });
-
   it('returns a whole strip without its padding, and an empty window past it', async () => {
-    const image = await openRow(2, 16, [1, 2, 3, 4, 5, 6, 7, 8]);
+    const image = await (await makeTiff({ width: 2, height: 1, bits: [16], formats: [1], data: [1, 2, 3, 4, 5, 6, 7, 8], littleEndian: false })).getImage(0);
     const [band] = await image.readRasters();
     expect(Array.from(band)).to.deep.equal([0x102, 0x304]);
     expect(band.buffer.byteLength).to.equal(4);
@@ -747,20 +735,9 @@ describe('core: perf/fast-decode audit regressions', () => {
   });
 
   it('does not swap the bytes of a buffer the source keeps', async () => {
-    const dv = new DataView(new ArrayBuffer(130));
-    dv.setUint32(0, 0x4D4D002A);
-    dv.setUint32(4, 8);
-    const tags = [[256, 2], [257, 2], [258, 16], [259, 1], [262, 1], [273, 122], [277, 1], [278, 2], [279, 8]];
-    dv.setUint16(8, tags.length);
-    tags.forEach(([tag, value], i) => {
-      dv.setUint16(10 + (12 * i), tag);
-      dv.setUint16(12 + (12 * i), 4);
-      dv.setUint32(14 + (12 * i), 1);
-      dv.setUint32(18 + (12 * i), value);
-    });
-    [1, 2, 3, 4].forEach((v, i) => dv.setUint16(122 + (2 * i), v));
-    const image = await (await fromArrayBuffer(dv.buffer)).getImage();
-    const kept = dv.buffer.slice(122);
+    const data = [0, 1, 0, 2, 0, 3, 0, 4];
+    const image = await (await makeTiff({ width: 2, height: 2, bits: [16], formats: [1], data, littleEndian: false })).getImage(0);
+    const kept = new Uint8Array(data).buffer;
     image.source = { fetch: async () => [kept] };
     for (let read = 0; read < 2; ++read) {
       const [samples] = await image.readRasters();

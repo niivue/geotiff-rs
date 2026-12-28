@@ -555,6 +555,7 @@ describe('ifdRequestTests', () => {
     expect(
       tiff.ifdRequests.filter((ifdRequest) => ifdRequest instanceof Promise).length,
     ).to.equal(2);
+    expect((await tiff.getImage(0)).fileDirectory.nextIFDByteOffset).to.equal(offsets[1]);
   });
 
   it('should be able to manually set ifdRequests and readRasters', async () => {

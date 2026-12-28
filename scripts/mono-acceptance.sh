@@ -25,6 +25,7 @@ pkg=$([ -f node_modules/@niivue/geotiff-rs/package.json ] && echo "@niivue/geoti
 [ "$(node -p "require('./node_modules/$pkg/package.json').name")" = "@niivue/geotiff-rs" ]
 [ -d packages/uikit ] && (cd packages/uikit && bun run build >/dev/null)
 (cd packages/niivue && bun run build >/dev/null)
+[ -d packages/nv-ext-microscopy ] && (cd packages/nv-ext-microscopy && bun run build >/dev/null)
 (cd packages/nv-ext-tile && bun test && bun run typecheck && bun run build >/dev/null)
 cd apps/demo-ext-tile
 bun run build >/dev/null
