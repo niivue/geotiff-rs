@@ -51,6 +51,13 @@ for (const [name, type] of [['chromium', chromium], ['firefox', firefox], ['webk
     console.log(`${name} ${browser.version()} ${mode}: ${bad.length ? `MISMATCH ${bad}` : `ok (${CASES.length} files)`}`);
     failed ||= bad.length > 0;
   }
+  const shown = await page.evaluate((cases) => window.showTiles(cases), [
+    ...(existsSync(join(root, svs)) ? [[`/${svs}`, [240, 240, 480, 480]]] : []),
+    ['/test/core/rgb_jpeg_rgb_tiled.tif', [16, 16, 32, 32]],
+    ['/test/core/rgb_jpeg_ycbcr_tiled.tif', [16, 16, 32, 32]],
+  ]);
+  console.log(`${name} display: ${shown.length ? `MISMATCH ${shown}` : 'ok'}`);
+  failed ||= shown.length > 0;
   await browser.close();
 }
 server.close();

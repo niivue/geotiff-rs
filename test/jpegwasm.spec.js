@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { readFileSync } from 'fs';
-import { fromArrayBuffer } from '../dist-module/geotiff.js';
+import { fromArrayBuffer, Pool } from '../dist-module/geotiff.js';
 import { getDecoder, getDecoderParameters } from '../dist-module/compression/index.js';
 import { spliceJpeg } from '../dist-module/compression/jpegwasm.js';
 import { callDecoder, ErrorCode, getCore } from '../dist-module/wasm/index.js';
@@ -17,6 +17,8 @@ async function firstTile() {
   const tile = new Uint8Array(ab, offset, count);
   return { dir, tile, jpeg: spliceJpeg(tables, tile, true) };
 }
+
+const withAlpha = (rgb) => Uint8Array.from({ length: (rgb.length / 3) * 4 }, (_, i) => (i % 4 === 3 ? 255 : rgb[(i >> 2) * 3 + (i % 4)]));
 
 describe('JPEG (Rust core)', () => {
   it('loads the core again after a failed load', async () => {
@@ -57,8 +59,39 @@ describe('JPEG (Rust core)', () => {
 
   it('matches libjpeg-turbo on 4:2:2 with restart intervals, as in NDPI', async () => {
     const jpeg = new Uint8Array(readFileSync('test/core/restart_422.jpg'));
-    const { data } = callDecoder(await getCore(), 'decode_jpeg', jpeg, 47, 59);
+    const core = await getCore();
+    const { data } = callDecoder(core, 'decode_jpeg', jpeg, 47, 59);
     expect(Buffer.from(data).equals(readFileSync('test/core/ref/restart_422.rgb'))).to.equal(true);
+    const rgba = callDecoder(core, 'decode_jpeg', jpeg, 47, 59, 0, 1);
+    expect(rgba.components).to.equal(3);
+    expect(rgba.data).to.deep.equal(withAlpha(data));
+  });
+
+  it('refuses an RGBA frame shorter than its tile, whose length could pass for RGB', async () => {
+    const { dir, tile } = await firstTile();
+    const decoder = await getDecoder(7, { ...await getDecoderParameters(7, dir), tileHeight: 21 });
+    const error = await decoder.decodeBlock(tile.slice().buffer, true).catch((e) => e);
+    expect(error).to.be.an('error').with.property('message').that.matches(/16 rows/);
+  });
+
+  it('reads tiles for display beside raster reads, and crops through readRGB', async () => {
+    const b = readFileSync('test/core/rgb_jpeg_ycbcr_tiled.tif');
+    const image = await (await fromArrayBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))).getImage(0);
+    const pool = new Pool(1);
+    try {
+      const window = [16, 16, 32, 32];
+      const crop = [32, 48, 47, 59];
+      const [shown, rgb, cropped, wantCrop] = await Promise.all([
+        image.readRGBForDisplay({ window, pool }),
+        image.readRGB({ window, pool, interleave: true }),
+        image.readRGBForDisplay({ window: crop, pool }),
+        image.readRGB({ window: crop, interleave: true }),
+      ]);
+      expect(shown).to.deep.equal(withAlpha(rgb)); // Node has no ImageBitmap
+      expect(Array.from(cropped)).to.deep.equal(Array.from(wantCrop));
+    } finally {
+      await pool.destroy();
+    }
   });
 
   it('rejects truncated, garbage and oversized streams without breaking the core', async () => {
