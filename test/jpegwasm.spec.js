@@ -3,7 +3,7 @@ import { readFileSync } from 'fs';
 import { fromArrayBuffer } from '../dist-module/geotiff.js';
 import { getDecoder, getDecoderParameters } from '../dist-module/compression/index.js';
 import { spliceJpeg } from '../dist-module/compression/jpegwasm.js';
-import { callDecoder, getCore } from '../dist-module/wasm/index.js';
+import { callDecoder, ErrorCode, getCore } from '../dist-module/wasm/index.js';
 
 // RGB JPEG in 16x16 tiles with shared JPEGTables (test/core, checked in).
 async function firstTile() {
@@ -55,6 +55,12 @@ describe('JPEG (Rust core)', () => {
     expect(result.data).to.deep.equal(copy);
   });
 
+  it('matches libjpeg-turbo on 4:2:2 with restart intervals, as in NDPI', async () => {
+    const jpeg = new Uint8Array(readFileSync('test/core/restart_422.jpg'));
+    const { data } = callDecoder(await getCore(), 'decode_jpeg', jpeg, 47, 59);
+    expect(Buffer.from(data).equals(readFileSync('test/core/ref/restart_422.rgb'))).to.equal(true);
+  });
+
   it('rejects truncated, garbage and oversized streams without breaking the core', async () => {
     const { jpeg } = await firstTile();
     const core = await getCore();
@@ -65,6 +71,23 @@ describe('JPEG (Rust core)', () => {
     }
     expect(callDecoder(core, 'decode_jpeg', jpeg, 8, 16)).to.equal(1); // frame wider than the tile
     expect(callDecoder(core, 'decode_jpeg', jpeg, 16, 16).width).to.equal(16);
+  });
+
+  it('rejects a DC Huffman symbol with a zero run', async () => {
+    const jpeg = new Uint8Array(readFileSync('test/core/restart_422.jpg'));
+    jpeg[200] = 0x43;
+    expect(callDecoder(await getCore(), 'decode_jpeg', jpeg, 47, 59)).to.equal(ErrorCode.Malformed);
+  });
+
+  it('shows nothing of the previous tile in a damaged one', async () => {
+    const jpeg = readFileSync('test/core/restart_422.jpg');
+    // A DRI and EOI inside the entropy data: zune-jpeg leaves the remaining rows unwritten.
+    const cut = jpeg.length - 900;
+    const damaged = new Uint8Array(Buffer.concat([jpeg.subarray(0, cut), Buffer.from([0xFF, 0xDD, 0, 4, 0, 0, 0xFF, 0xD9])]));
+    const core = await getCore();
+    callDecoder(core, 'decode_jpeg', new Uint8Array(jpeg), 47, 59);
+    const { data } = callDecoder(core, 'decode_jpeg', damaged, 47, 59);
+    expect(new Set(data.subarray(-47 * 3))).to.deep.equal(new Set([0]));
   });
 
   it('throws on a frame larger than its tile instead of falling back', async () => {

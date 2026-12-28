@@ -10,12 +10,13 @@ use crate::Error;
 /// says RGB), a 4-component frame is RGB + alpha: components pass through raw
 /// (zune labels it CMYK). Frames larger than the TIFF tile/strip
 /// (max_width x max_height) are rejected before allocating.
-pub fn decode(
+pub fn decode_into(
     input: &[u8],
     max_width: usize,
     max_height: usize,
     rgb_photometric: bool,
-) -> Result<(Vec<u8>, usize, usize, usize), Error> {
+    scratch: &mut Vec<u8>,
+) -> Result<(usize, usize, usize, usize), Error> {
     let limits = DecoderOptions::default()
         .set_max_width(max_width)
         .set_max_height(max_height)
@@ -29,9 +30,16 @@ pub fn decode(
         _ => return Err(Error::Unsupported),
     };
     decoder.set_options(limits.jpeg_set_out_colorspace(out_colorspace));
-    let pixels = decoder.decode().map_err(|_| Error::Malformed)?;
     let (w, h) = decoder.dimensions().ok_or(Error::Malformed)?;
-    Ok((pixels, w, h, out_colorspace.num_components()))
+    let comps = out_colorspace.num_components();
+    let out_len = w.checked_mul(h).and_then(|n| n.checked_mul(comps)).ok_or(Error::Malformed)?;
+    if scratch.len() < out_len {
+        scratch.resize(out_len, 0);
+    }
+    // zune returns some damaged frames without writing every row: no earlier tile may show.
+    scratch[..out_len].fill(0);
+    decoder.decode_into(&mut scratch[..out_len]).map_err(|_| Error::Malformed)?;
+    Ok((out_len, w, h, comps))
 }
 
 #[cfg(test)]
@@ -40,8 +48,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage_without_panic() {
-        assert_eq!(decode(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2], 16, 16, false).unwrap_err(), Error::Malformed);
-        assert!(decode(&[], 16, 16, false).is_err());
+        assert_eq!(decode_into(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2], 16, 16, false, &mut Vec::new()).unwrap_err(), Error::Malformed);
+        assert!(decode_into(&[], 16, 16, false, &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -51,6 +59,6 @@ mod tests {
             0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x01, 0x11,
             0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xDA,
         ];
-        assert_eq!(decode(&sof, 256, 256, false).unwrap_err(), Error::Malformed);
+        assert_eq!(decode_into(&sof, 256, 256, false, &mut Vec::new()).unwrap_err(), Error::Malformed);
     }
 }

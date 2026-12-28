@@ -7,7 +7,7 @@ import findTagsByName from 'xml-utils/find-tags-by-name'; // eslint-disable-line
 
 import { photometricInterpretations, ExtraSamplesValues, resolveTag } from './globals.js';
 import { fromWhiteIsZero, fromBlackIsZero, fromPalette, fromCMYK, fromYCbCr, fromCIELab } from './rgb.js';
-import { getDecoder, getDecoderParameters } from './compression/index.js';
+import { getDecoder, getDecoderParameters, wasmModuleFor } from './compression/index.js';
 import { resample, resampleInterleaved } from './resample.js';
 import { AbortError } from './utils.js';
 import { fetchExact } from './source/fetchexact.js';
@@ -29,6 +29,32 @@ function getUint24(offset, littleEndian) {
   return littleEndian
     ? (this.getUint16(offset) << 8) | this.getUint8(offset + 2)
     : this.getUint16(offset, true) | (this.getUint8(offset + 2) << 16);
+}
+
+const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+/**
+ * Copies `count` 2- or 4-byte samples, swapping their byte order.
+ * @param {TypedArray} dst
+ * @param {number} j
+ * @param {number} dstStep
+ * @param {TypedArray} src
+ * @param {number} i
+ * @param {number} srcStep
+ * @param {number} count
+ */
+function copySwapped(dst, j, dstStep, src, i, srcStep, count) {
+  if (src.BYTES_PER_ELEMENT === 2) {
+    for (let k = 0; k < count; ++k, i += srcStep, j += dstStep) {
+      const v = src[i];
+      dst[j] = ((v & 0xff) << 8) | (v >>> 8);
+    }
+  } else {
+    for (let k = 0; k < count; ++k, i += srcStep, j += dstStep) {
+      const v = src[i];
+      dst[j] = ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
+    }
+  }
 }
 
 /**
@@ -123,6 +149,29 @@ function normalizeArray(inBuffer, format, planarConfiguration, samplesPerPixel, 
   const bitMask = parseInt('1'.repeat(bitsPerSample), 2);
 
   if (format === 1) { // unsigned integer
+    // Fast path for 12-bit packed samples (2 samples per 3 bytes, common in fluorescence cameras).
+    const samplesPerRow = tileWidth * samplesToTransfer;
+    const bytesPerLine12 = ((samplesPerRow * 3) + 1) >> 1;
+    if (bitsPerSample === 12 && inBuffer.byteLength >= tileHeight * bytesPerLine12) {
+      const src = new Uint8Array(inBuffer);
+      for (let y = 0; y < tileHeight; ++y) {
+        let p = y * bytesPerLine12;
+        let d = y * samplesPerRow;
+        const dEnd = d + (samplesPerRow & ~1);
+        for (; d < dEnd; d += 2, p += 3) {
+          const b0 = src[p];
+          const b1 = src[p + 1];
+          const b2 = src[p + 2];
+          outArray[d] = (b0 << 4) | (b1 >> 4);
+          outArray[d + 1] = ((b1 & 0x0f) << 8) | b2;
+        }
+        if (samplesPerRow & 1) {
+          outArray[d] = (src[p] << 4) | (src[p + 1] >> 4);
+        }
+      }
+      return outArray.buffer;
+    }
+
     // translation of https://github.com/OSGeo/gdal/blob/master/gdal/frmts/gtiff/geotiff.cpp#L7337
     let pixelBitSkip;
     // let sampleBitOffset = 0;
@@ -534,14 +583,16 @@ class GeoTIFFImage {
 
       // set the cache; a failed (e.g. aborted) request is evicted so a later read retries
       if (tiles !== null) {
-        tiles[index] = request;
-        const pending = /** @type {Promise<unknown>} */ (request);
         const slot = /** @type {number} */ (index);
-        pending.catch(() => {
-          if (tiles[slot] === pending) {
+        const shared = request.catch((error) => {
+          if (tiles[slot] === shared) {
             delete tiles[slot];
           }
+          // fetch rejects with the abort reason, whatever its type: readers sharing the tile must know to retry
+          throw signal?.aborted ? new AbortError('Request aborted') : error;
         });
+        shared.catch(() => {}); // it may have no other reader
+        tiles[slot] = shared;
       }
     } else {
       // A cached or in-flight request: this caller keeps its own cancellation.
@@ -622,24 +673,33 @@ class GeoTIFFImage {
 
     // Fast path, decided once per read: pixels whose samples all share one
     // byte-aligned stored type, read into an output array of exactly that type
-    // (not merely the same width), in little-endian (or single-byte) order,
+    // (not merely the same width), in either byte order for 16 and 32 bits,
     // copy through typed-array views. Anything else, and any decoded block too
     // short for the window, takes the per-sample DataView loop below (which
     // throws on short blocks, as upstream).
     const bitsPerSample = this.fileDirectory.getValue('BitsPerSample') || [8];
     const sampleBits = bitsPerSample[0];
+    const sampleBytes0 = this.getSampleByteSize(0);
+    const normalized = needsNormalization(/** @type {1|2|3} */ (this.getSampleFormat(samples[0])), sampleBits);
+    // normalizeArray writes unpacked samples in host byte order, whatever the file's byte order.
+    const dataLittleEndian = normalized ? HOST_LITTLE_ENDIAN : littleEndian;
     const SourceArray = /** @type {any} */ (
       interleave ? valueArrays : /** @type {TypedArray[]} */ (valueArrays)[0]).constructor;
+    const swapBytes = dataLittleEndian !== HOST_LITTLE_ENDIAN && (sampleBytes0 === 2 || sampleBytes0 === 4);
     const fastCopy = Array.from(bitsPerSample).every((b) => b === sampleBits)
       && samples.every((s) => this.getSampleFormat(s) === this.getSampleFormat(samples[0]))
-      && SourceArray.BYTES_PER_ELEMENT * 8 === sampleBits
+      && SourceArray.BYTES_PER_ELEMENT === sampleBytes0
       && this.getArrayForSample(samples[0], 0).constructor === SourceArray
-      && (littleEndian || sampleBits === 8);
+      && (dataLittleEndian === HOST_LITTLE_ENDIAN || sampleBytes0 === 1 || swapBytes);
+    const ViewArray = swapBytes ? (sampleBytes0 === 2 ? Uint16Array : Uint32Array) : SourceArray;
+    const dstView = (/** @type {TypedArray} */ a) => (
+      swapBytes ? new ViewArray(a.buffer, a.byteOffset, a.length) : a
+    );
     const samplesPerPixel = bitsPerSample.length;
     const n = samples.length;
     const wholePixels = fastCopy && this.planarConfiguration === 1 && interleave
       && n === samplesPerPixel && samples.every((s, i) => s === i);
-    const planarRgb = fastCopy && this.planarConfiguration === 1 && !interleave
+    const planarRgb = fastCopy && this.planarConfiguration === 1 && !interleave && !swapBytes
       && n === 3 && samplesPerPixel === 3 && samples[0] === 0 && samples[1] === 1 && samples[2] === 2;
 
     /** @param {number} tx @param {number} ty */
@@ -669,7 +729,7 @@ class GeoTIFFImage {
         for (let y = b.y0; y < b.ymax; ++y) {
           for (let x = b.x0; x < b.xmax; ++x) {
             const pixelOffset = ((y * tileWidth) + x) * pixelStride;
-            const value = reader.call(dataView, pixelOffset + sampleOffset, littleEndian);
+            const value = reader.call(dataView, pixelOffset + sampleOffset, dataLittleEndian);
             if (interleave) {
               const windowCoordinate = ((y + b.dy) * windowWidth * n)
                 + ((x + b.firstCol - imageWindow[0]) * n) + si;
@@ -690,17 +750,21 @@ class GeoTIFFImage {
             const buffer = tile.data;
             const b = tileBounds(tile.x, tile.y);
             const src = fastCopy
-              ? new SourceArray(buffer, 0, Math.floor(buffer.byteLength / SourceArray.BYTES_PER_ELEMENT))
+              ? new ViewArray(buffer, 0, Math.floor(buffer.byteLength / ViewArray.BYTES_PER_ELEMENT))
               : null;
             if (src && src.length >= (((b.ymax - 1) * tileWidth) + b.xmax) * samplesPerPixel) {
               const count = b.xmax - b.x0;
               if (wholePixels) {
-                const dst = /** @type {TypedArray} */ (valueArrays);
+                const dst = dstView(/** @type {TypedArray} */ (valueArrays));
                 const rowCount = count * samplesPerPixel;
                 for (let y = b.y0; y < b.ymax; ++y) {
                   const srcRow = ((y * tileWidth) + b.x0) * samplesPerPixel;
                   const dstRow = (((y + b.dy) * windowWidth) + b.dstX) * samplesPerPixel;
-                  dst.set(src.subarray(srcRow, srcRow + rowCount), dstRow);
+                  if (swapBytes) {
+                    copySwapped(dst, dstRow, 1, src, srcRow, 1, rowCount);
+                  } else {
+                    dst.set(src.subarray(srcRow, srcRow + rowCount), dstRow);
+                  }
                 }
               } else if (planarRgb) {
                 const [r, g, bl] = /** @type {TypedArray[]} */ (valueArrays);
@@ -715,25 +779,33 @@ class GeoTIFFImage {
                   }
                 }
               } else if (!interleave) {
-                const dsts = /** @type {TypedArray[]} */ (valueArrays);
+                const dsts = /** @type {TypedArray[]} */ (valueArrays).map(dstView);
                 for (let y = b.y0; y < b.ymax; ++y) {
                   const srcRow = ((y * tileWidth) + b.x0) * samplesPerPixel;
                   const dstRow = ((y + b.dy) * windowWidth) + b.dstX;
                   for (let si = 0; si < n; ++si) {
                     const dst = dsts[si];
-                    for (let k = 0, i = srcRow + samples[si]; k < count; ++k, i += samplesPerPixel) {
-                      dst[dstRow + k] = src[i];
+                    if (swapBytes) {
+                      copySwapped(dst, dstRow, 1, src, srcRow + samples[si], samplesPerPixel, count);
+                    } else {
+                      for (let k = 0, i = srcRow + samples[si]; k < count; ++k, i += samplesPerPixel) {
+                        dst[dstRow + k] = src[i];
+                      }
                     }
                   }
                 }
               } else {
-                const dst = /** @type {TypedArray} */ (valueArrays);
+                const dst = dstView(/** @type {TypedArray} */ (valueArrays));
                 for (let y = b.y0; y < b.ymax; ++y) {
                   const srcRow = ((y * tileWidth) + b.x0) * samplesPerPixel;
                   const dstRow = (((y + b.dy) * windowWidth) + b.dstX) * n;
                   for (let si = 0; si < n; ++si) {
-                    for (let k = 0, i = srcRow + samples[si], j = dstRow + si; k < count; ++k, i += samplesPerPixel, j += n) {
-                      dst[j] = src[i];
+                    if (swapBytes) {
+                      copySwapped(dst, dstRow + si, n, src, srcRow + samples[si], samplesPerPixel, count);
+                    } else {
+                      for (let k = 0, i = srcRow + samples[si], j = dstRow + si; k < count; ++k, i += samplesPerPixel, j += n) {
+                        dst[j] = src[i];
+                      }
                     }
                   }
                 }
@@ -752,23 +824,31 @@ class GeoTIFFImage {
               const buffer = tile.data;
               const b = tileBounds(tile.x, tile.y);
               const src = fastCopy
-                ? new SourceArray(buffer, 0, Math.floor(buffer.byteLength / SourceArray.BYTES_PER_ELEMENT))
+                ? new ViewArray(buffer, 0, Math.floor(buffer.byteLength / ViewArray.BYTES_PER_ELEMENT))
                 : null;
               if (src && src.length >= ((b.ymax - 1) * tileWidth) + b.xmax) {
-                const dst = interleave ? /** @type {TypedArray} */ (valueArrays) : /** @type {TypedArray[]} */ (valueArrays)[si];
+                const dst = dstView(interleave ? /** @type {TypedArray} */ (valueArrays) : /** @type {TypedArray[]} */ (valueArrays)[si]);
                 const count = b.xmax - b.x0;
                 if (!interleave || n === 1) {
                   for (let y = b.y0; y < b.ymax; ++y) {
                     const srcRow = (y * tileWidth) + b.x0;
                     const dstRow = ((y + b.dy) * windowWidth) + b.dstX;
-                    dst.set(src.subarray(srcRow, srcRow + count), dstRow);
+                    if (swapBytes) {
+                      copySwapped(dst, dstRow, 1, src, srcRow, 1, count);
+                    } else {
+                      dst.set(src.subarray(srcRow, srcRow + count), dstRow);
+                    }
                   }
                 } else {
                   for (let y = b.y0; y < b.ymax; ++y) {
                     const srcRow = (y * tileWidth) + b.x0;
                     const dstRow = (((y + b.dy) * windowWidth) + b.dstX) * n;
-                    for (let k = 0, j = dstRow + si; k < count; ++k, j += n) {
-                      dst[j] = src[srcRow + k];
+                    if (swapBytes) {
+                      copySwapped(dst, dstRow + si, n, src, srcRow, 1, count);
+                    } else {
+                      for (let k = 0, j = dstRow + si; k < count; ++k, j += n) {
+                        dst[j] = src[srcRow + k];
+                      }
                     }
                   }
                 }
@@ -881,6 +961,69 @@ class GeoTIFFImage {
         }
       }
     }
+    const compression = this.fileDirectory.getValue('Compression') || 1;
+    const decoderParameters = await getDecoderParameters(compression, this.fileDirectory);
+    decoderParameters.littleEndian = this.littleEndian;
+    const poolOrDecoder = pool
+      ? pool.bindParameters(compression, decoderParameters)
+      : await getDecoder(compression, decoderParameters);
+
+    // Zero-copy single-tile fast path: when not caching decoded tiles, a single
+    // uncropped tile whose samples match the output typed array directly wraps
+    // the decoded ArrayBuffer instead of allocating and copying valueArrays.
+    const tileWidth = this.getTileWidth();
+    const tileHeight = this.getTileHeight();
+    const imageWidth = this.getWidth();
+    const imageHeight = this.getHeight();
+    const noResample = (!width || width === imageWindowWidth) && (!height || height === imageWindowHeight);
+    if (this.tiles === null && noResample
+      && imageWindow[0] >= 0 && imageWindow[1] >= 0
+      && imageWindow[2] <= imageWidth && imageWindow[3] <= imageHeight
+      && imageWindow[0] % tileWidth === 0 && imageWindow[1] % tileHeight === 0
+      && imageWindowWidth === tileWidth) {
+      const tx = imageWindow[0] / tileWidth;
+      const ty = imageWindow[1] / tileHeight;
+      if (imageWindowHeight > 0 && imageWindowHeight === this.getBlockHeight(ty)) {
+        const bitsPerSample = this.fileDirectory.getValue('BitsPerSample') || [8];
+        const sampleBits = bitsPerSample[0];
+        const sampleFormat = /** @type {1|2|3} */ (this.getSampleFormat(samples[0]));
+        const SourceArray = /** @type {any} */ (this.getArrayForSample(samples[0], 0).constructor);
+        const { littleEndian } = this;
+        const swapBytes = littleEndian !== HOST_LITTLE_ENDIAN && (sampleBits === 16 || sampleBits === 32);
+        const uniform = Array.from(bitsPerSample).every((b) => b === sampleBits)
+          && samples.every((s) => this.getSampleFormat(s) === sampleFormat)
+          && SourceArray.BYTES_PER_ELEMENT * 8 === sampleBits
+          && (littleEndian === HOST_LITTLE_ENDIAN || sampleBits === 8 || swapBytes);
+        const direct = this.planarConfiguration === 2
+          ? !interleave && samples.length === 1
+          : (interleave || samples.length === 1) && samples.length === samplesPerPixel && samples.every((s, i) => s === i);
+        if (uniform && direct) {
+          const tile = await this.getTileOrStrip(tx, ty, samples[0], poolOrDecoder, signal);
+          const expectedElems = numPixels * samples.length;
+          const expectedBytes = expectedElems * SourceArray.BYTES_PER_ELEMENT;
+          if (tile.data.byteLength < expectedBytes) {
+            throw new RangeError('Decoded tile is shorter than its pixels');
+          }
+          // Only the core's buffers are known to be ours: raw data may be the source's, and a registered
+          // decoder may keep its own. Padding past the pixels is cut, not kept alive by the view.
+          const data = /** @type {ArrayBuffer} */ (
+            wasmModuleFor(compression) && tile.data.byteLength === expectedBytes
+              ? tile.data : tile.data.slice(0, expectedBytes));
+          if (swapBytes) {
+            const ViewArray = sampleBits === 16 ? Uint16Array : Uint32Array;
+            const view = new ViewArray(data);
+            copySwapped(view, 0, 1, view, 0, 1, expectedElems);
+          }
+          const arr = new SourceArray(data);
+          /** @type {ReadRasterResult} */
+          const out = interleave ? arr : [arr];
+          out.width = imageWindowWidth;
+          out.height = imageWindowHeight;
+          return out;
+        }
+      }
+    }
+
     /** @type {TypedArray|TypedArray[]} */
     let valueArrays;
     if (interleave) {
@@ -913,13 +1056,6 @@ class GeoTIFFImage {
         valueArrays.push(valueArray);
       }
     }
-
-    const compression = this.fileDirectory.getValue('Compression') || 1;
-    const decoderParameters = await getDecoderParameters(compression, this.fileDirectory);
-    decoderParameters.littleEndian = this.littleEndian;
-    const poolOrDecoder = pool
-      ? pool.bindParameters(compression, decoderParameters)
-      : await getDecoder(compression, decoderParameters);
 
     const result = await this._readRaster(
       imageWindow, samples, valueArrays, interleave, poolOrDecoder, width, height, resampleMethod, signal,

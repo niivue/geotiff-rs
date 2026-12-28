@@ -418,6 +418,8 @@ class GeoTIFF extends GeoTIFFBase {
     this.cache = options.cache || false;
     /** @type {Array<Promise<import('./imagefiledirectory.js').ImageFileDirectory>>} */
     this.ifdRequests = [];
+    /** Requests made here, not seeded by a host. @type {WeakSet<Promise<unknown>>} */
+    this.chainedRequests = new WeakSet();
     /** @type {Record<string, unknown>|null} */
     this.ghostValues = null;
   }
@@ -445,25 +447,44 @@ class GeoTIFF extends GeoTIFFBase {
    * @return {Promise<import('./imagefiledirectory.js').ImageFileDirectory>}
    */
   async requestIFD(index) {
-    // The cache is a contiguous run from page 0: a failed request drops its page
-    // and all later ones, so that the next call retries.
-    for (let i = this.ifdRequests.length; i <= index; ++i) {
-      const previous = this.ifdRequests[i - 1];
-      const request = (async () => {
-        const offset = i > 0 ? (await previous).nextIFDByteOffset : this.firstIFDOffset;
-        if (i > 0 && offset === 0) {
-          throw new GeoTIFFImageIndexError(index);
-        }
-        return this.parser.parseFileDirectoryAt(offset);
-      })();
-      this.ifdRequests[i] = request;
-      request.catch(() => {
-        if (this.ifdRequests[i] === request) {
-          this.ifdRequests.length = i;
-        }
-      });
+    if (!Number.isInteger(index) || index < 0) {
+      throw new GeoTIFFImageIndexError(index);
     }
-    return this.ifdRequests[index];
+    // Start at the nearest cached page: hosts may seed or drop slots.
+    let start = Math.min(index, this.ifdRequests.length);
+    while (start > 0 && !this.ifdRequests[start]) {
+      --start;
+    }
+    /** @type {Promise<import('./imagefiledirectory.js').ImageFileDirectory>|undefined} */
+    let previous;
+    for (let i = start; i <= index; ++i) {
+      if (!this.ifdRequests[i]) {
+        const before = previous;
+        const request = (async () => {
+          const offset = before ? (await before).nextIFDByteOffset : this.firstIFDOffset;
+          if (before && offset === 0) {
+            throw new GeoTIFFImageIndexError(index);
+          }
+          return this.parser.parseFileDirectoryAt(offset);
+        })();
+        this.ifdRequests[i] = request;
+        this.chainedRequests.add(request);
+        request.catch(() => {
+          // Drop the page and those chained to it at once, so that the next call retries; seeded pages stay.
+          if (this.ifdRequests[i] === request) {
+            for (let j = i; this.chainedRequests.has(this.ifdRequests[j]); ++j) {
+              delete this.ifdRequests[j];
+            }
+          }
+        });
+      }
+      previous = this.ifdRequests[i];
+      // Look for the end now and then: an index far past it must not queue every page before it.
+      if ((i - start) % 1024 === 1023 && i < index && (await previous).nextIFDByteOffset === 0) {
+        throw new GeoTIFFImageIndexError(index);
+      }
+    }
+    return /** @type {Promise<import('./imagefiledirectory.js').ImageFileDirectory>} */ (previous);
   }
 
   /**

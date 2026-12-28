@@ -4,6 +4,8 @@
 
 use std::alloc::{alloc as sys_alloc, dealloc as sys_dealloc, Layout};
 
+#[cfg(target_arch = "wasm32")]
+mod baseline;
 pub mod codecs;
 pub mod jpeg;
 
@@ -18,6 +20,16 @@ pub enum Error {
 
 /// [out_ptr, out_len, width, height, components] of the last successful decode.
 static mut RESULT: [u32; 5] = [0; 5];
+
+/// Retained tile output buffer (capped at 8 MiB so oversized strips don't stay pinned).
+const MAX_SCRATCH: usize = 8 << 20;
+static mut SCRATCH: Vec<u8> = Vec::new();
+
+/// Retained JPEG working memory (a 1024 x 1024 4:2:0 tile needs 1.5 MiB).
+#[cfg(target_arch = "wasm32")]
+const MAX_WORK: usize = 2 << 20;
+#[cfg(target_arch = "wasm32")]
+static mut BASELINE: Option<baseline::Baseline> = None;
 
 #[no_mangle]
 pub extern "C" fn result_ptr() -> *const u32 {
@@ -39,21 +51,21 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 
 #[no_mangle]
 pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
-    if len != 0 {
-        // SAFETY: ptr/len came from `alloc` or a leaked Box<[u8]>.
-        unsafe { sys_dealloc(ptr, Layout::from_size_align_unchecked(len, 1)) }
+    // SAFETY: single-threaded WASM.
+    unsafe {
+        let scratch = &mut *std::ptr::addr_of_mut!(SCRATCH);
+        if !scratch.is_empty() && ptr == scratch.as_ptr() as *mut u8 {
+            if scratch.capacity() > MAX_SCRATCH {
+                *scratch = Vec::new();
+            }
+            return;
+        }
+        if len == 0 {
+            return;
+        }
+        // SAFETY: ptr/len came from `alloc`.
+        sys_dealloc(ptr, Layout::from_size_align_unchecked(len, 1));
     }
-}
-
-/// Hands a decoded buffer to JS. Returns 0 (ok).
-fn publish(out: Vec<u8>, width: usize, height: usize, components: usize) -> i32 {
-    // A boxed slice's allocation is exactly len bytes, as `dealloc` assumes.
-    let out = out.into_boxed_slice();
-    let len = out.len();
-    let ptr = Box::into_raw(out) as *mut u8;
-    // SAFETY: single-threaded.
-    unsafe { RESULT = [ptr as u32, len as u32, width as u32, height as u32, components as u32] };
-    0
 }
 
 /// Decodes an LZW, Deflate or PackBits tile/strip into at most `max_len` bytes,
@@ -71,15 +83,19 @@ pub extern "C" fn decode_tile(
     stride: usize,
     little_endian: u32,
 ) -> i32 {
-    // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
+    // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
-    match codecs::decode(compression, input, max_len) {
-        Ok(mut out) => {
-            codecs::apply_predictor(&mut out, predictor, width, bytes_per_sample, stride, little_endian != 0);
-            publish(out, 0, 0, 0)
-        }
-        Err(e) => e as i32,
+    let scratch = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH) };
+    // Saturates: a hostile 4 GB tile must fail to allocate, not wrap to a small buffer.
+    let needed = max_len.saturating_add(codecs::SLACK);
+    if scratch.len() < needed {
+        scratch.resize(needed, 0);
     }
+    let decoded = codecs::decode_into(compression, input, scratch, max_len).map(|len| {
+        codecs::apply_predictor(&mut scratch[..len], predictor, width, bytes_per_sample, stride, little_endian != 0);
+        (len, 0, 0, 0)
+    });
+    finish(scratch, decoded)
 }
 
 /// Decodes a complete JPEG stream (JS has already spliced JPEGTables and
@@ -93,10 +109,38 @@ pub extern "C" fn decode_jpeg(
     max_height: usize,
     rgb_photometric: u32,
 ) -> i32 {
-    // SAFETY: JS passes a buffer it obtained from `alloc` and filled.
+    // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
-    match jpeg::decode(input, max_width, max_height, rgb_photometric != 0) {
-        Ok((out, w, h, c)) => publish(out, w, h, c),
-        Err(e) => e as i32,
+    let scratch = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH) };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let slot = unsafe { &mut *std::ptr::addr_of_mut!(BASELINE) };
+        let baseline = slot.get_or_insert_with(Default::default);
+        let decoded = baseline.decode(input, max_width, max_height, scratch);
+        if baseline.capacity() > MAX_WORK {
+            *slot = None;
+        }
+        if let Some((w, h, c)) = decoded {
+            return finish(scratch, Ok((w * h * c, w, h, c)));
+        }
+    }
+    let decoded = jpeg::decode_into(input, max_width, max_height, rgb_photometric != 0, scratch);
+    finish(scratch, decoded)
+}
+
+/// Publishes a decode's (length, width, height, components), its samples in `scratch`.
+fn finish(scratch: &mut Vec<u8>, decoded: Result<(usize, usize, usize, usize), Error>) -> i32 {
+    match decoded {
+        Ok((len, w, h, c)) => {
+            // SAFETY: single-threaded WASM.
+            unsafe { RESULT = [scratch.as_ptr() as u32, len as u32, w as u32, h as u32, c as u32] };
+            0
+        }
+        Err(e) => {
+            if scratch.capacity() > MAX_SCRATCH {
+                *scratch = Vec::new();
+            }
+            e as i32
+        }
     }
 }
