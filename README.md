@@ -127,7 +127,7 @@ Browsers, whole-image `readRasters` (ms, upstream → port), Chromium / Firefox 
 
 Native browser decode (`createImageBitmap`, WebCodecs) was slower in every engine, and WebKit decoded it with wrong colours, so it was removed. The harness remains in `bench/browser`.
 
-Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is closer than upstream on every format (e.g. Huron 4 vs 49, Philips 4 vs 37; measured before the bit-exact baseline decoder).
+Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's JPEG is identical on every slide both place alike: Aperio, Argos, Generic, Huron, Philips, Trestle CMU-3 (upstream is up to 49 levels off on Huron, 37 on Philips).
 
 Accuracy against libjpeg-turbo (via GDAL): identical on baseline JPEG, where upstream's nearest-neighbour chroma reaches 11–59 LSB on 2×2-subsampled YCbCr. Tiles that fall back to zune-jpeg (e.g. progressive) can differ by a few LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
