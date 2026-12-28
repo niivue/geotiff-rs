@@ -93,13 +93,21 @@ export default class JpegWasmDecoder extends BaseDecoder {
     this.fallback = undefined;
   }
 
-  /** @param {ArrayBuffer} buffer */
-  async decodeBlock(buffer) {
+  /**
+   * @param {ArrayBuffer} buffer
+   * @param {boolean} [rgba] ask for opaque RGBA; frames the core's baseline
+   *   decoder declines still come as RGB, so check the length
+   */
+  async decodeBlock(buffer, rgba = false) {
     const jpeg = spliceJpeg(this.tables, new Uint8Array(buffer), this.rgb);
     const { tileWidth, tileHeight } = this.parameters;
-    const result = callDecoder(await getCore(), 'decode_jpeg', jpeg, tileWidth, tileHeight, this.rgb ? 1 : 0);
+    const result = callDecoder(await getCore(), 'decode_jpeg', jpeg, tileWidth, tileHeight, this.rgb ? 1 : 0, rgba ? 1 : 0);
     if (typeof result !== 'number') {
       checkFrame('JPEG', result, this.parameters);
+      // A short RGBA frame could pass for a full RGB one.
+      if (rgba && result.height !== tileHeight) {
+        throw new Error(`JPEG frame of ${result.height} rows does not match the tile (${tileHeight})`);
+      }
       return result.data.buffer;
     }
     // Only colour models the core declines after checking the frame size

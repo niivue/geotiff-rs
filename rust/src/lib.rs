@@ -99,8 +99,9 @@ pub extern "C" fn decode_tile(
 }
 
 /// Decodes a complete JPEG stream (JS has already spliced JPEGTables and
-/// relabelled RGB ids) no larger than the TIFF tile/strip. Returns 0 on
-/// success, else an Error code.
+/// relabelled RGB ids) no larger than the TIFF tile/strip. `rgba` asks for
+/// opaque RGBA from colour; only the baseline decoder honours it, so the length
+/// tells which was written. Returns 0 on success, else an Error code.
 #[no_mangle]
 pub extern "C" fn decode_jpeg(
     ptr: *const u8,
@@ -108,6 +109,7 @@ pub extern "C" fn decode_jpeg(
     max_width: usize,
     max_height: usize,
     rgb_photometric: u32,
+    rgba: u32,
 ) -> i32 {
     // SAFETY: JS passes a buffer it obtained from `alloc` and filled; single-threaded WASM.
     let input = unsafe { std::slice::from_raw_parts(ptr, len) };
@@ -116,12 +118,12 @@ pub extern "C" fn decode_jpeg(
     {
         let slot = unsafe { &mut *std::ptr::addr_of_mut!(BASELINE) };
         let baseline = slot.get_or_insert_with(Default::default);
-        let decoded = baseline.decode(input, max_width, max_height, scratch);
+        let decoded = baseline.decode(input, max_width, max_height, rgba != 0, scratch);
         if baseline.capacity() > MAX_WORK {
             *slot = None;
         }
-        if let Some((w, h, c)) = decoded {
-            return finish(scratch, Ok((w * h * c, w, h, c)));
+        if let Some(decoded) = decoded {
+            return finish(scratch, Ok(decoded));
         }
     }
     let decoded = jpeg::decode_into(input, max_width, max_height, rgb_photometric != 0, scratch);

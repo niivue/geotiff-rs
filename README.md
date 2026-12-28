@@ -19,6 +19,7 @@ Not a general drop-in for `geotiff`:
 - YCbCr JPEG decodes to RGB. `readRGB` skips its own YCbCr conversion for compression 7.
 - Deviation: `readRasters` on YCbCr JPEG also returns RGB (as libtiff RGB mode does), not raw YCbCr.
 - Colour models the core declines (CMYK, YCCK) fall back to upstream's JS decoder with a warning. Malformed, 12-bit or lossless JPEG, or frames larger than the TIFF tile/strip, throw.
+- Addition: `image.readRGBForDisplay({ window, pool, signal })` returns pixels to show. A whole tile of opaque 8-bit JPEG (inside the image, file opened without `cache`) comes from the default Pool worker as an `ImageBitmap`, which the caller must `close()`, or as bytes (no `createImageBitmap` there, or a JPEG only zune-jpeg decodes). Anything else is interleaved `readRGB` with alpha. For bytes, `length / pixels` gives the samples per pixel.
 - Gray `readRGB` scales `0..2^bits-1` onto `0..255`. Upstream scaled by `256/2^bits`, so 1-bit white became 128 and WhiteIsZero white wrapped to black (`src/rgb.ts`; 8-bit BlackIsZero unchanged).
 - Re-exports `RemoteSourceOptions` / `BlockedSourceOptions` (geotiff 3.0.x had them; 3.1.0 dropped them).
 - Predictors honour big-endian files: predictor 2 via upstream PR #543 (applied), predictor 3 rebuilds words in file byte order (upstream bug).
@@ -138,7 +139,7 @@ Against OpenSlide on its test slides (`bench/openslide-compare.mjs`), the port's
 
 Accuracy against libjpeg-turbo (via GDAL): identical on baseline JPEG, where upstream's nearest-neighbour chroma reaches 11–59 LSB on 2×2-subsampled YCbCr. Tiles that fall back to zune-jpeg (e.g. progressive) can differ by a few LSB. Acceptance rule: within 1 LSB of libjpeg-turbo, or no further from it than upstream in max and RMS (`npm run test:jpeg`).
 
-Size (`npm run check:size`, gzip): inlined `core` 81 KB (raw `.wasm` 80 KB). All standalone `/tiff` chunks 198 KB vs 141 KB with upstream; Pool worker 64 KB (upstream 91 KB); npm tarball 250 KB (upstream 974 KB).
+Size (`npm run check:size`, gzip): inlined `core` 82 KB (raw `.wasm` 82 KB). All standalone `/tiff` chunks 201 KB vs 141 KB with upstream; Pool worker 64 KB (upstream 91 KB); npm tarball 254 KB (upstream 974 KB).
 
 ## Setup
 
@@ -175,12 +176,12 @@ To add one, describe it in `test/samples/samples.json` (a file inside a zip need
 | Command | Does |
 |---|---|
 | `npm run build` | Rust → wasm-opt → gzip+base64 inlined modules (`scripts/build-wasm.sh`), then tsc and worker rollup |
-| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (8 Rust + 184 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
+| `npm test` | build, `cargo test`, core Mocha suite on checked-in fixtures only (8 Rust + 186 Mocha), then 16-bit JPEG 2000 TIFFs (little- and big-endian) through dcm2niix in Bun |
 | `npm run test:samples` | public images that show edge cases, against tifffile (below) |
-| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (309) |
+| `npm run test:full` | all upstream specs plus the SVS JPEG spec; needs the large fixtures (311) |
 | `npm run test:package` | packed tarball against mono's `tiff.ts` tests (`scripts/consumer-test.sh`, tests plus `tsc` typecheck; `@niivue/niivue` from npm at mono's version), standalone checker and standalone decode in three browsers from a nested path (`scripts/standalone-test.sh`); `MONO` defaults to `~/src/mono` |
 | `npm run test:mono` | isolated mono worktree on the packed tarball: nv-ext-tile tests/typecheck/build, demo-ext-tile in 3 browsers (URL, file, Pool, nested base), WASM fetched only after a TIFF opens |
-| `npm run test:browser` | `readRasters` (JPEG, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte |
+| `npm run test:browser` | `readRasters` (JPEG, Deflate, LZW, PackBits, predictors) in Chromium/Firefox/WebKit, with and without Pool, must equal Node byte for byte; `readRGBForDisplay` bitmaps must equal `readRGB` |
 | `npm run test:jpeg` | JPEG corpus vs libjpeg-turbo references and upstream |
 | `npm run bench:jpeg` | per-tile JPEG decode, Node/Bun and browsers |
 | `npm run bench:read` | whole-image `readRasters`, port vs upstream |

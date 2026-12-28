@@ -1216,6 +1216,53 @@ class GeoTIFFImage {
   }
 
   /**
+   * Reads a window as pixels to show, not to measure. A whole, uncached tile of
+   * opaque 8-bit JPEG is decoded in the pool's worker, which returns it as an
+   * ImageBitmap (owned and closed by the caller), or as RGBA or RGB bytes. Anything
+   * else is `readRGB` interleaved with alpha: infer its samples per pixel from
+   * the length.
+   *
+   * @param {Object} options
+   * @param {Array<number>} options.window
+   * @param {import('./geotiff.js').Pool|null} [options.pool]
+   * @param {AbortSignal} [options.signal]
+   * @returns {Promise<ImageBitmap|import('./geotiff.js').TypedArray>}
+   */
+  async readRGBForDisplay({ window, pool = null, signal }) {
+    const [x0, y0, x1, y1] = window;
+    const width = this.getTileWidth();
+    const height = this.getTileHeight();
+    const { fileDirectory } = this;
+    const pi = fileDirectory.getValue('PhotometricInterpretation');
+    const bits = fileDirectory.getValue('BitsPerSample') || [];
+    // Only this package's own JPEG decoder, in its own worker, takes display jobs.
+    const wholeJpegTile = pool?.postsCore && pool.workerWrappers && wasmModuleFor(7) && fileDirectory.getValue('Compression') === 7
+      && this.isTiled && this.tiles === null && this.planarConfiguration === 1
+      && (pi === photometricInterpretations.RGB || pi === photometricInterpretations.YCbCr)
+      && bits.length === 3 && Array.from(bits).every((b) => b === 8)
+      && this.getSampleFormat() === 1
+      && x0 >= 0 && y0 >= 0 && x0 % width === 0 && y0 % height === 0
+      && x1 - x0 === width && y1 - y0 === height
+      && x1 <= this.getWidth() && y1 <= this.getHeight();
+    const parameters = wholeJpegTile && await getDecoderParameters(7, fileDirectory);
+    if (!pool || !parameters || parameters.predictor !== 1) {
+      return this.readRGB({ window, pool, signal, interleave: true, enableAlpha: true });
+    }
+    // getTileOrStrip passes the result through untouched, but is typed for bytes.
+    const worker = /** @type {DecoderWorker} */ (pool.bindParameters(7, parameters, true));
+    const tile = await this.getTileOrStrip(x0 / width, y0 / height, 0, worker, signal);
+    const data = /** @type {ArrayBuffer|ImageBitmap} */ (/** @type {unknown} */ (tile.data));
+    if (!('byteLength' in data)) {
+      return data;
+    }
+    const pixels = width * height;
+    if (data.byteLength !== pixels * 4 && data.byteLength !== pixels * 3) {
+      throw new RangeError(`JPEG tile of ${data.byteLength} bytes does not fill ${width}x${height} pixels`);
+    }
+    return new Uint8Array(data);
+  }
+
+  /**
    * Returns an array of tiepoints.
    * @returns {Promise<Array<{i: number, j: number, k: number, x: number, y: number, z: number}>>} the tiepoints
    */

@@ -32,8 +32,10 @@ class WorkerWrapper {
       jobs.delete(jobId);
       if (error) {
         job?.reject(new Error(error));
+      } else if (job) {
+        job.resolve(result);
       } else {
-        job?.resolve(result);
+        result.decoded?.close?.(); // a bitmap nobody waits for
       }
     });
     worker.addEventListener('error', (e) => {
@@ -63,7 +65,7 @@ class WorkerWrapper {
    * Submit a job to the worker
    * @param {Record<string, unknown>} message the message to send to the worker. A "jobId" property will be added to this object.
    * @param {Array<Transferable>} [transferables] an optional array of transferable objects to transfer to the worker.
-   * @returns {Promise<{decoded: ArrayBuffer}>} a promise that gets resolved/rejected when a message with the same jobId is
+   * @returns {Promise<{decoded: any}>} a promise that gets resolved/rejected when a message with the same jobId is
    * received from the worker.
    */
   submitJob(message, transferables) {
@@ -128,10 +130,10 @@ class Pool {
    * import { addDecoder, getDecoder } from 'geotiff';
    * addDecoder(5, () => import ('./my-custom-lzw').then((m) => m.default));
    * self.addEventListener('message', async (e) => {
-   *   const { id, fileDirectory, buffer } = e.data;
-   *   const decoder = await getDecoder(fileDirectory);
-   *   const decoded = await decoder.decode(fileDirectory, buffer);
-   *   self.postMessage({ decoded, id }, [decoded]);
+   *   const { jobId, compression, decoderParameters, buffer } = e.data;
+   *   const decoder = await getDecoder(compression, decoderParameters);
+   *   const decoded = await decoder.decode(buffer);
+   *   self.postMessage({ decoded, jobId }, [decoded]);
    * });
    * ```
    * The way the above code is built into a worker by the `createWorker()` function
@@ -165,11 +167,27 @@ class Pool {
   }
 
   /**
+   * A JPEG display job (GeoTIFFImage.readRGBForDisplay): an ImageBitmap, which
+   * the caller closes, or RGBA or RGB bytes.
+   * @overload
+   * @param {number} compression
+   * @param {import('./compression/basedecoder.js').BaseDecoderParameters} decoderParameters
+   * @param {true} display
+   * @returns {{ decode: (buffer: ArrayBufferLike) => Promise<ArrayBufferLike|ImageBitmap> }}
+   */
+  /**
+   * @overload
    * @param {number} compression
    * @param {import('./compression/basedecoder.js').BaseDecoderParameters} decoderParameters
    * @returns {import('./geotiff.js').DecoderWorker}
    */
-  bindParameters(compression, decoderParameters) {
+  /**
+   * @param {number} compression
+   * @param {import('./compression/basedecoder.js').BaseDecoderParameters} decoderParameters
+   * @param {true} [display]
+   * @returns {{ decode: (buffer: ArrayBufferLike) => Promise<ArrayBufferLike|ImageBitmap> }}
+   */
+  bindParameters(compression, decoderParameters, display) {
     return {
       decode: async (buffer) => {
         if (preferWorker(compression) && this.workerWrappers) {
@@ -194,7 +212,7 @@ class Pool {
           const workerWrapper = live.reduce((a, b) => {
             return a.getJobCount() < b.getJobCount() ? a : b;
           });
-          const { decoded } = await workerWrapper.submitJob({ compression, decoderParameters, buffer }, [buffer]);
+          const { decoded } = await workerWrapper.submitJob({ compression, decoderParameters, buffer, display }, [buffer]);
           return decoded;
         } else {
           const decoder = await getDecoder(compression, decoderParameters);

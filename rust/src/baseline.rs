@@ -348,14 +348,16 @@ impl Baseline {
         self.data.capacity() + self.planes.capacity() + self.rows.capacity()
     }
 
-    /// Decodes into `out`, returning (width, height, components).
+    /// Decodes into `out`, returning (length, width, height, components). With `rgba`,
+    /// colour is written as four bytes per pixel, alpha 255; components stay 3.
     pub fn decode(
         &mut self,
         input: &[u8],
         max_width: usize,
         max_height: usize,
+        rgba: bool,
         out: &mut Vec<u8>,
-    ) -> Option<(usize, usize, usize)> {
+    ) -> Option<(usize, usize, usize, usize)> {
         let mut frame = Frame::default();
         let mut quant = [[0i16; 64]; 4];
         let (mut have_quant, mut have_tables) = (0u32, 0u32);
@@ -461,11 +463,16 @@ impl Baseline {
         self.read_planes(input, at, &mut frame, &quant)?;
 
         let (w, h, n) = (frame.width, frame.height, frame.n);
-        if out.len() < w * h * n {
-            out.resize(w * h * n, 0);
+        let len = w * h * if rgba && n == 3 { 4 } else { n };
+        if out.len() < len {
+            out.resize(len, 0);
         }
-        self.write_pixels(&frame, rgb, &mut out[..w * h * n]);
-        Some((w, h, n))
+        if rgba {
+            self.write_pixels::<4>(&frame, rgb, &mut out[..len]);
+        } else {
+            self.write_pixels::<3>(&frame, rgb, &mut out[..len]);
+        }
+        Some((len, w, h, n))
     }
 
     fn read_planes(&mut self, input: &[u8], mut at: usize, frame: &mut Frame, quant: &[[i16; 64]; 4]) -> Option<()> {
@@ -532,10 +539,11 @@ impl Baseline {
         Some(())
     }
 
-    fn write_pixels(&mut self, frame: &Frame, rgb: bool, out: &mut [u8]) {
+    /// `N` is the bytes per colour pixel: RGB or opaque RGBA.
+    fn write_pixels<const N: usize>(&mut self, frame: &Frame, rgb: bool, out: &mut [u8]) {
         let [y, cb, cr] = frame.components;
         let plane = |c: Component, row: usize| &self.planes[c.offset + row * c.stride..][..c.stride];
-        let row_bytes = frame.width * frame.n;
+        let row_bytes = frame.width * if frame.n == 1 { 1 } else { N };
         if frame.n == 1 {
             for (i, row) in out.chunks_exact_mut(row_bytes).enumerate() {
                 row.copy_from_slice(&plane(y, i)[..frame.width]);
@@ -544,7 +552,7 @@ impl Baseline {
         }
         let padded = frame.width.next_multiple_of(16);
         // Two upsampled chroma rows, their input (16-bit, with margins), and a whole last vector of pixels.
-        self.rows.resize(2 * padded + 2 * (padded + 32) + 48, 0);
+        self.rows.resize(2 * padded + 2 * (padded + 32) + 16 * N, 0);
         let (chroma, rest) = self.rows.split_at_mut(2 * padded);
         let (sums, tail) = rest.split_at_mut(2 * (padded + 32));
         let (cb_row, cr_row) = chroma.split_at_mut(padded);
@@ -581,12 +589,13 @@ impl Baseline {
                 };
                 let (l, b, r) = (vector(luma), vector(blue), vector(red));
                 let pixels = if rgb { [l, b, r] } else { to_rgb(l, b, r) };
-                match row.get_mut(3 * x..3 * x + 48) {
-                    Some(target) => store_rgb(pixels, target),
+                let store = if N == 4 { store_rgba } else { store_rgb };
+                match row.get_mut(N * x..N * (x + 16)) {
+                    Some(target) => store(pixels, target),
                     None => {
-                        store_rgb(pixels, tail);
-                        let n = row_bytes - 3 * x;
-                        row[3 * x..].copy_from_slice(&tail[..n]);
+                        store(pixels, tail);
+                        let n = row_bytes - N * x;
+                        row[N * x..].copy_from_slice(&tail[..n]);
                     }
                 }
             }
@@ -677,5 +686,22 @@ fn store_rgb([r, g, b]: [v128; 3], out: &mut [u8]) {
         v128_store(out.as_mut_ptr().cast(), v0);
         v128_store(out.as_mut_ptr().add(16).cast(), v1);
         v128_store(out.as_mut_ptr().add(32).cast(), v2);
+    }
+}
+
+/// Interleaves 16 pixels into 64 bytes, alpha 255.
+#[inline(always)]
+fn store_rgba([r, g, b]: [v128; 3], out: &mut [u8]) {
+    let out = &mut out[..64];
+    let a = u8x16_splat(255);
+    let low = |x, y| i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(x, y);
+    let high = |x, y| i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(x, y);
+    for (i, (rg, ba)) in [(low(r, g), low(b, a)), (high(r, g), high(b, a))].into_iter().enumerate() {
+        // SAFETY: `out` is 64 bytes.
+        unsafe {
+            let at = out.as_mut_ptr().add(32 * i);
+            v128_store(at.cast(), i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(rg, ba));
+            v128_store(at.add(16).cast(), i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(rg, ba));
+        }
     }
 }
