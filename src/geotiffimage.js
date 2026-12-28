@@ -296,8 +296,6 @@ class GeoTIFFImage {
     if (!fileDirectory.hasTag('BitsPerSample') && this.getSamplesPerPixel() === 1) {
       fileDirectory.actualizedFields.set(resolveTag('BitsPerSample'), [1]);
     }
-    /** @type {{ version: number, params: Promise<import('./compression/basedecoder.js').BaseDecoderParameters>, decoder?: Promise<import('./compression/basedecoder.js').default> }|null} */
-    this._decoderCache = null;
   }
 
   /**
