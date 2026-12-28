@@ -3,9 +3,8 @@
 // node bench/jpeg-corpus.mjs
 //
 // Acceptance (owner, 2026-11-08): within 1 LSB of libjpeg-turbo, or no further
-// from it than upstream in both max and RMS. 2x2-subsampled YCbCr needs the
-// second rule: zune-jpeg's h2v2 upsampler rounds after its vertical pass (up
-// to 4 LSB); upstream's nearest-neighbour chroma reaches 28+.
+// from it than upstream in both max and RMS. Baseline JPEG is exact; the rule is
+// for what falls back to zune-jpeg.
 import { readFileSync } from 'fs';
 import * as port from '../dist-module/geotiff.js';
 import * as upstream from '../.upstream/dist-module/geotiff.js';

@@ -106,10 +106,13 @@ describe('RemoteSource: short 206 replies', () => {
       const tiff = await fromCustomClient(client, { blockSize: 512 });
       const request = client.request.bind(client);
       client.request = async () => { throw Object.assign(new Error('dropped'), { name }); };
-      await rejects(Promise.all([tiff.getImage(0), tiff.getImage(1)]));
+      const batch = () => Promise.all(Array.from({ length: 16 }, (_, i) => tiff.getImage(i)));
+      await rejects(batch());
       client.request = request;
+      await batch(); // at once: no page may still hold the failure
       const [a, b] = await Promise.all([tiff.getImage(1), tiff.getImage(1)]);
       expect(a.fileDirectory).to.equal(b.fileDirectory);
+      await rejects(tiff.getImage(-1), /index -1/);
     }
   });
 

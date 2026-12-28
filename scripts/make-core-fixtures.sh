@@ -108,6 +108,17 @@ for name, order in (('u16', '<'), ('u16_be', '>')):
                      tile=(32, 32), compression='jpeg2000', compressionargs={'reversible': True}, metadata=None, software=False)
 PY
 
+# 4:2:2 JPEG with restart intervals, and libjpeg-turbo's decode of it.
+uv run --quiet --with pillow --with tifffile python - "$OUT" <<'PY'
+import sys
+import tifffile
+from PIL import Image
+out = sys.argv[1]
+path = f'{out}/restart_422.jpg'
+Image.fromarray(tifffile.imread(f'{out}/rgb.tif')).save(path, quality=90, subsampling=1, restart_marker_blocks=5)
+open(f'{out}/ref/restart_422.rgb', 'wb').write(Image.open(path).tobytes())
+PY
+
 # Lossless LERC.
 uv run --quiet --with rasterio python - "$OUT" <<'PY'
 import sys

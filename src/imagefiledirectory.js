@@ -258,28 +258,31 @@ class DeferredArray {
       return this.allValues[index];
     }
 
-    const offset = this.arrayOffset + (index * this.itemSize);
-
-    if (!this.values.has(index)) {
-      if (!this.fetchIndexPromises.has(index)) {
-        const fetchPromise = fetchExact(this.source, offset, this.itemSize).then((data) => {
-          const dataSlice = new DataSlice(
-            data,
-            this.arrayOffset + (index * this.itemSize),
-            this.littleEndian,
-            this.bigTiff,
-          );
-          const readMethod = getDataSliceReader(dataSlice, this.fieldType);
-          const value = readMethod.call(dataSlice, offset);
-
-          this.values.set(index, value);
-          return value;
-        }).finally(() => this.fetchIndexPromises.delete(index));
-        this.fetchIndexPromises.set(index, fetchPromise);
-      }
-      return this.fetchIndexPromises.get(index);
+    if (this.values.has(index)) {
+      return /** @type {number|bigint} */ (this.values.get(index));
     }
-    return /** @type {number|bigint} */ (this.values.get(index));
+
+    // Local sources without a block cache read 4 KiB at a time, where the file holds it all.
+    const { source, arrayOffset, itemSize } = this;
+    const pageLength = Math.floor(4096 / itemSize);
+    let start = index - (index % pageLength);
+    let count = Math.min(pageLength, this.length - start);
+    if ('blockSize' in source || !(arrayOffset + ((start + count) * itemSize) <= (source.fileSize ?? 0))) {
+      start = index;
+      count = 1;
+    }
+    if (!this.fetchIndexPromises.has(start)) {
+      const offset = arrayOffset + (start * itemSize);
+      this.fetchIndexPromises.set(start, fetchExact(source, offset, count * itemSize).then((data) => {
+        const dataSlice = new DataSlice(data, offset, this.littleEndian, this.bigTiff);
+        const readMethod = getDataSliceReader(dataSlice, this.fieldType);
+        for (let k = 0; k < count; ++k) {
+          this.values.set(start + k, readMethod.call(dataSlice, offset + (k * itemSize)));
+        }
+      }).finally(() => this.fetchIndexPromises.delete(start)));
+    }
+    await this.fetchIndexPromises.get(start);
+    return this.get(index); // loadAll may have replaced the values meanwhile
   }
 }
 
@@ -547,6 +550,8 @@ export class ImageFileDirectoryParser {
     const actualizedFields = new Map();
     const deferredFields = new Map();
     const deferredArrays = new Map();
+    /** @type {Array<[number, () => Promise<any>]>} */
+    const eagerFields = [];
 
     let valueBytesLeft = MAX_IFD_VALUE_BYTES;
 
@@ -607,21 +612,7 @@ export class ImageFileDirectoryParser {
             actualOffset,
             isArray,
           );
-        } else if (loadNow) {
-          // eager evaluation: fetch the data right now
-          // TODO: instead of fetching the slice right here, collect all slices and fetch them together
-          // to allow conjoined requests
-          const fieldDataSlice = await this.getTagSlice(actualOffset, length);
-          fieldValues = getValues(
-            getArrayForSamples(fieldType, typeCount),
-            getDataSliceReader(fieldDataSlice, fieldType),
-            fieldDataSlice,
-            fieldType,
-            typeCount,
-            actualOffset,
-            isArray,
-          );
-        } else if (isArray) {
+        } else if (isArray && !loadNow) {
           deferredArray = new DeferredArray(
             this.source,
             actualOffset,
@@ -631,7 +622,7 @@ export class ImageFileDirectoryParser {
             typeCount,
           );
         } else {
-          deferredFieldValues = async () => {
+          const load = async () => {
             const fieldDataSlice = await this.getTagSlice(actualOffset, length);
             return getValues(
               getArrayForSamples(fieldType, typeCount),
@@ -643,6 +634,11 @@ export class ImageFileDirectoryParser {
               isArray,
             );
           };
+          if (loadNow) {
+            eagerFields.push([fieldTag, load]);
+          } else {
+            deferredFieldValues = load;
+          }
         }
       }
 
@@ -654,6 +650,9 @@ export class ImageFileDirectoryParser {
         deferredArrays.set(fieldTag, deferredArray);
       }
     }
+    // Together, so that BlockedSource merges the requests.
+    const eagerValues = await Promise.all(eagerFields.map(([, load]) => load()));
+    eagerFields.forEach(([tag], k) => actualizedFields.set(tag, eagerValues[k]));
     // A damaged file can list more depths than its pixels have samples; all readers take the count from this list.
     const depths = actualizedFields.get(resolveTag('BitsPerSample'));
     const samplesPerPixel = actualizedFields.get(resolveTag('SamplesPerPixel')) ?? 1;

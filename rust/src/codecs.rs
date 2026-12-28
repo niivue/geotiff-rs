@@ -3,54 +3,131 @@
 //! truncated there (as libtiff reads only what it needs), so a decompression
 //! bomb allocates at most one tile.
 
-use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
-use miniz_oxide::inflate::TINFLStatus;
-use weezl::{decode::Decoder, BitOrder, LzwStatus};
+use std::mem::MaybeUninit;
+
+use fdeflate::Decompressor;
 
 use crate::Error;
 
-/// Decodes `input` (TIFF Compression tag value) into at most `max_len` bytes.
-pub fn decode(compression: u32, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
-    let mut out = vec![0u8; max_len];
-    let len = match compression {
-        5 => lzw(input, &mut out)?,
-        8 | 32946 => inflate(input, &mut out)?,
-        32773 => packbits(input, &mut out),
-        _ => return Err(Error::Unsupported),
-    };
-    out.truncate(len);
-    Ok(out)
+/// Decodes `input` (TIFF Compression tag value) into the first `cap` bytes of
+/// `out`, which is at least `SLACK` longer. Returns the bytes written.
+pub fn decode_into(compression: u32, input: &[u8], out: &mut [u8], cap: usize) -> Result<usize, Error> {
+    match compression {
+        5 => lzw(input, out, cap),
+        8 | 32946 => inflate(input, &mut out[..cap + 1]).map(|written| written.min(cap)),
+        32773 => Ok(packbits(input, &mut out[..cap])),
+        _ => Err(Error::Unsupported),
+    }
 }
 
-fn lzw(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let mut decoder = Decoder::with_tiff_size_switch(BitOrder::Msb, 8);
-    let (mut read, mut written) = (0, 0);
-    while written < out.len() {
-        let r = decoder.decode_bytes(&input[read..], &mut out[written..]);
-        read += r.consumed_in;
-        written += r.consumed_out;
-        match r.status {
-            Ok(LzwStatus::Done) => break,
-            // Input ran out without an EOI code: keep what decoded (upstream warns and stops).
-            Ok(LzwStatus::NoProgress) => break,
-            Ok(LzwStatus::Ok) => {}
-            Err(_) => return Err(Error::Malformed),
-        }
+/// Bytes past the output cap that decoders may overwrite with whole-word copies.
+pub const SLACK: usize = 16;
+
+/// `head`: the string's first 8 bytes; the whole string is at `start` in the output.
+#[derive(Clone, Copy)]
+struct LzwEntry {
+    head: u64,
+    start: u32,
+    len: u32,
+}
+
+/// TIFF 6.0 MSB-first 8-bit LZW decoder with early code-size switch. Every
+/// string is a run of earlier output, so it is copied by words, not by walking
+/// prefixes. Writes up to `SLACK` bytes past `cap`; `out` must hold them.
+fn lzw(input: &[u8], out: &mut [u8], cap: usize) -> Result<usize, Error> {
+    const CLEAR: usize = 256;
+    const EOI: usize = 257;
+
+    assert!(out.len() >= cap + SLACK);
+    // Uninitialized past the literals: zeroing 64 KB costs as much as a small strip.
+    let mut table = [MaybeUninit::<LzwEntry>::uninit(); 4096];
+    for (i, entry) in table.iter_mut().take(EOI + 1).enumerate() {
+        entry.write(LzwEntry { head: i as u64, start: 0, len: 1 });
     }
-    Ok(written)
+    let dst = out.as_mut_ptr();
+    let (mut bits, mut nbits, mut in_pos) = (0u64, 0u32, 0usize); // `bits` is left-aligned
+    let (mut width, mut next_code, mut written) = (9u32, 258usize, 0usize);
+    let mut prev: Option<LzwEntry> = None; // none since the last Clear
+
+    while written < cap {
+        if nbits < width {
+            if let Some(chunk) = input.get(in_pos..in_pos + 8) {
+                bits |= u64::from_be_bytes(chunk.try_into().unwrap()) >> nbits;
+                in_pos += ((63 - nbits) >> 3) as usize;
+                nbits |= 56;
+            } else {
+                while nbits <= 56 && in_pos < input.len() {
+                    bits |= (input[in_pos] as u64) << (56 - nbits);
+                    in_pos += 1;
+                    nbits += 8;
+                }
+                if nbits < width {
+                    break;
+                }
+            }
+        }
+        let code = (bits >> (64 - width)) as usize;
+        bits <<= width;
+        nbits -= width;
+
+        if code & !1 == CLEAR {
+            if code == EOI {
+                break;
+            }
+            width = 9;
+            next_code = 258;
+            prev = None;
+            continue;
+        }
+        // Branches, not arithmetic: they predict well, and data flowing from an entry's
+        // length to the next code's width would serialize the loop.
+        if let Some(p) = prev {
+            if code > next_code {
+                return Err(Error::Malformed);
+            }
+            if next_code < 4096 {
+                // A code that names the entry being added starts with the previous string.
+                // SAFETY: entries below next_code are written.
+                let first = if code == next_code { p.head } else { unsafe { table[code].assume_init_ref().head } };
+                let head = if p.len < 8 { p.head | (first & 0xFF) << (8 * p.len) } else { p.head };
+                table[next_code].write(LzwEntry { head, start: p.start, len: p.len + 1 });
+                next_code += 1;
+                if next_code == (1 << width) - 1 && width < 12 {
+                    width += 1;
+                }
+            }
+        } else if code > 255 {
+            return Err(Error::Malformed);
+        }
+        // SAFETY: code < next_code now, so its entry is written.
+        let entry = unsafe { table[code].assume_init() };
+        // SAFETY: written < cap, so 8-byte writes that start before the string's end or
+        // cap stay within SLACK. A string is at most one byte longer than its distance
+        // back, so when len > 8 it starts at least 8 bytes back.
+        unsafe {
+            dst.add(written).cast::<u64>().write_unaligned(entry.head.to_le());
+            if entry.len > 8 {
+                let end = (written + entry.len as usize).min(cap);
+                let (mut from, mut to) = (entry.start as usize + 8, written + 8);
+                while to < end {
+                    dst.add(to).cast::<u64>().write_unaligned(dst.add(from).cast::<u64>().read_unaligned());
+                    from += 8;
+                    to += 8;
+                }
+            }
+        }
+        prev = Some(LzwEntry { start: written as u32, ..entry });
+        written += entry.len as usize;
+    }
+    Ok(written.min(cap))
 }
 
 fn inflate(input: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let mut state = DecompressorOxide::new();
-    // The whole stream is in memory and out is the final buffer. A complete
-    // stream must match its Adler-32 (as pako checks); one cut off by the
-    // tile-size cap (HasMoreOutput) cannot be verified and is kept.
-    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
-        | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    let (status, _, written) = decompress(&mut state, input, out, 0, flags);
-    match status {
-        TINFLStatus::Done | TINFLStatus::HasMoreOutput | TINFLStatus::NeedsMoreInput => Ok(written),
-        _ => Err(Error::Malformed),
+    // A stream that fills `out` (a byte past the cap) is kept, unverified; otherwise
+    // its Adler-32 is checked and a truncated stream is an error.
+    match Decompressor::new().read(input, out, 0, true) {
+        Ok((_, written)) => Ok(written),
+        Err(_) => Err(Error::Malformed),
     }
 }
 
@@ -143,6 +220,13 @@ pub fn apply_predictor(
 mod tests {
     use super::*;
 
+    fn decode(compression: u32, input: &[u8], max_len: usize) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0u8; max_len + SLACK];
+        let len = decode_into(compression, input, &mut out, max_len)?;
+        out.truncate(len);
+        Ok(out)
+    }
+
     #[test]
     fn packbits_matches_the_tiff_spec_example() {
         // TIFF 6.0 section 9 example.
@@ -160,6 +244,8 @@ mod tests {
         let zlib = miniz_oxide::deflate::compress_to_vec_zlib(&[7u8; 1000], 6);
         assert_eq!(decode(8, &zlib, 4096).unwrap(), vec![7u8; 1000]);
         assert_eq!(decode(8, &zlib, 10).unwrap(), vec![7u8; 10]);
+        assert_eq!(decode(8, &zlib[..zlib.len() - 4], 4096).unwrap_err(), Error::Malformed); // truncated
+        assert_eq!(decode(8, &zlib[..zlib.len() - 1], 1000).unwrap_err(), Error::Malformed); // in the checksum
         assert_eq!(decode(8, &[0x78, 0x9C, 0xFF, 0xFF], 10).unwrap_err(), Error::Malformed);
         let mut corrupt = miniz_oxide::deflate::compress_to_vec_zlib(&[7u8; 16], 0);
         corrupt[7] = 99; // a stored byte: still parses, checksum no longer matches
@@ -207,6 +293,18 @@ mod tests {
         // 5000 literals: the table fills at 4096 entries and no clear follows.
         let bytes: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
         assert_eq!(decode(5, &lzw_literals(&bytes, true), 8192).unwrap(), bytes);
+    }
+
+    #[test]
+    fn lzw_codes_that_name_the_entry_being_added() {
+        // 97, 258, 259, ...: each code is one byte longer than the last, past 8-byte words.
+        let codes = [256u32, 97, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 257];
+        let bits: String = codes.iter().map(|c| format!("{c:09b}")).collect();
+        let input: Vec<u8> = bits.as_bytes().chunks(8).map(|b| {
+            u8::from_str_radix(&format!("{:0<8}", std::str::from_utf8(b).unwrap()), 2).unwrap()
+        }).collect();
+        assert_eq!(decode(5, &input, 100).unwrap(), [97; 66]);
+        assert_eq!(decode(5, &input, 60).unwrap(), [97; 60]); // capped inside a string
     }
 
     #[test]
