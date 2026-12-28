@@ -19,6 +19,18 @@ async function firstTile() {
 }
 
 describe('JPEG (Rust core)', () => {
+  it('loads the core again after a failed load', async () => {
+    const fresh = await import('../dist-module/wasm/index.js?fresh'); // nothing compiled yet
+    const { compile } = WebAssembly;
+    WebAssembly.compile = async () => { throw new Error('dropped'); };
+    try {
+      expect(await fresh.getCore().catch((e) => e.message)).to.equal('dropped');
+    } finally {
+      WebAssembly.compile = compile;
+    }
+    expect(await fresh.getCore()).to.have.property('decode_tile');
+  });
+
   it('relabels Aperio-style component ids 0,1,2 as R,G,B in SOF and SOS', () => {
     // SOI, SOF0 (16x16, 3 components ids 0,1,2), SOS header referencing them.
     const tile = new Uint8Array([

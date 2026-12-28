@@ -15,7 +15,8 @@
 - Size (gz, standalone): JPEG page ~105 KB vs upstream ~33 KB (inlined core 74 KB); worker 64 KB (upstream 91). Next port ideas: `plan-rust.md` §9 "Residual optimizations" and the whole-port audit record.
 - M9 publish: `3.1.0-rc.0` on npm since 2026-11-10; owner publishes (`npm publish --access public --tag next`).
 - rc.2 (capped Range replies, `~/src/mono/scratch/plan-geotiff.md`): merged (PR #2), published 2026-12-15 (`latest` and `next`); results in `plan-rust.md` §9 and `audit_response.md`. NiiVue change (required with rc.2): niivue/mono PR #987 (branch `chore/geotiff-rs-rc2`, stacked on #985; retarget to main after #985 merges; worktree `~/src/mono-geotiff-cap`) (copy in gitignored `scratch/`). `test:mono`/`test:package` fail 2 on mono without it; `MONO=~/src/mono-geotiff-cap` passes. Next: bump the nv-ext-tile and demo-ext-tile pins + `bun.lock` together; offer upstream, record in `UPSTREAM`.
-- rc.3 (bounds on damaged or hostile files, branch `fix/ifd-array-limits`): published 2026-12-22; results in `audit_response.md`. Mono pins: branch `chore/geotiff-rs-rc3`.
+- rc.3 (bounds on damaged or hostile files): published 2026-12-22 (`latest` and `next`), pinned in mono; results in `audit_response.md`.
+- rc.4 (packed and 24-bit samples, empty tiles, retries after failures, branch `fix/packed-samples`): not yet published; results in `audit_response.md`. Next: bump the mono pins.
 - Logs: upstream opportunities `~/src/geotiff.js/plan-optimize.md`; NiiVue consumer follow-ups (transparent missing tiles, vendor tile placement) in `~/src/mono/scratch/plan-tile.md` § "Deferred: TIFF via @niivue/geotiff".
 
 ## Hard rules
@@ -30,9 +31,9 @@
 
 ## Checks
 
-- `npm test`: `cargo test` (7) + core Mocha (169) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
+- `npm test`: `cargo test` (7) + core Mocha (177) + 16-bit JPEG 2000 in both byte orders in Bun, checked-in `test/core` only.
 - `npm run test:samples`: public Xenium (downloads ~80 MB once) and OpenSlide (streamed) images vs tifffile (`test/samples`; weekly in CI).
-- `npm run test:full` (294; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
+- `npm run test:full` (302; large gitignored fixtures), `test:package`, `test:browser`, `test:mono`, `test:jpeg`.
 - `npm run bench`, `bench:read`, `bench:jpeg`, `bench:openslide`, `node bench/openslide-compare.mjs <slides>`, `check:size`.
 - Codec regressions go in `test/core` via `scripts/make-core-fixtures.sh` (47×59 prime), not `test/data`.
 
@@ -52,6 +53,8 @@
 - PR #543 applied (predictor 2 big-endian); predictor 3 rebuilds words in file byte order. Rust follows both.
 - `source/remote.js` `fetchSlice` resumes short 206 replies (README "Differences"): 1-byte overlap while size unknown, a 1-byte reply confirmed at the cursor (416 sets size, checked vs `*/N`; TypeError = CORS-less 416, retried once, then ends the slice unsized unless a known size rules EOF out). `Slice.exact` (tile/strip, deferred arrays, NiiVue NDPI spans): an exact read past a presumed (not known) EOF throws `Incomplete read`; a later exact read refetches the short blocks. `blockedsource.js`: speculative reads return only the contiguous prefix at a presumed EOF; per-block promises handled (fast failures were unhandled rejections, fatal in Node). Unblocked `fetch()` slices a full-file reply to the request. Aborts (any reason) are never EOF. `httputils.js`: `bytes A-B/*`, unit case-insensitive. `client/http.js`: exact-length bodies, AbortError mid-body, abort listener released. `client/xhr.js`: network failure → TypeError, abort listener released.
 - `imagefiledirectory.js`: an IFD over 256 entries, or cut off inside its entries, is refused; out-of-line values past 64 KB per IFD are deferred (`getValue` throws, `loadValue` works); `DeferredArray` holds only the entries read; tag values past the end of the file throw `Incomplete read` before allocation (`source/fetchexact.js`: over 64 KB with an unknown file size, the last byte is read first; also tiles larger than their pixels); BitsPerSample is trimmed to SamplesPerPixel when parsed, so every reader and decoder counts alike. `source/file.js` knows its size and returns only the bytes read. Largest of 624 sample files: 26 entries, 778 bytes.
+- `geotiffimage.js`: unpacked samples are read little-endian whatever the file; `getSampleByteSize` is the unpacked size (4 for 17-31 bits, but 3 for 24). `getUint24` follows GDAL's files, not the TIFF byte order. Empty blocks repeat one nodata pixel encoded as the file would. A one-sample image without BitsPerSample gets `[1]`.
+- Failures are not cached: `requestIFD` drops a failed page and all later ones (a loop: recursion overflows the stack on long files), `loadValue` keeps a tag's loader until it succeeds, `wasm/index.js` and `pool.js` drop a failed core load, `blockedsource.js` retries blocks lost to another read's abort, joining a retry under way.
 - `rgb.ts` gray scaling `255/(2^bits-1)`; `geotiff.js` re-exports `RemoteSourceOptions`/`BlockedSourceOptions`.
 
 ## Environment

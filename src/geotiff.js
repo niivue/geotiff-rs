@@ -416,7 +416,7 @@ class GeoTIFF extends GeoTIFFBase {
     this.bigTiff = bigTiff;
     this.firstIFDOffset = firstIFDOffset;
     this.cache = options.cache || false;
-    /** @type {Array<Promise<import('./imagefiledirectory.js').ImageFileDirectory> | undefined>} */
+    /** @type {Array<Promise<import('./imagefiledirectory.js').ImageFileDirectory>>} */
     this.ifdRequests = [];
     /** @type {Record<string, unknown>|null} */
     this.ghostValues = null;
@@ -445,42 +445,24 @@ class GeoTIFF extends GeoTIFFBase {
    * @return {Promise<import('./imagefiledirectory.js').ImageFileDirectory>}
    */
   async requestIFD(index) {
-    // see if we already have that IFD index requested.
-    if (this.ifdRequests[index]) {
-      // attach to an already requested IFD
-      return this.ifdRequests[index];
-    } else if (index === 0) {
-      // special case for index 0
-      this.ifdRequests[index] = this.parser.parseFileDirectoryAt(this.firstIFDOffset);
-      return this.ifdRequests[index];
-    } else if (!this.ifdRequests[index - 1]) {
-      // if the previous IFD was not yet loaded, load that one first
-      // this is the recursive call.
-      try {
-        this.ifdRequests[index - 1] = this.requestIFD(index - 1);
-      } catch (e) {
-        // if the previous one already was an index error, rethrow
-        // with the current index
-        if (e instanceof GeoTIFFImageIndexError) {
+    // The cache is a contiguous run from page 0: a failed request drops its page
+    // and all later ones, so that the next call retries.
+    for (let i = this.ifdRequests.length; i <= index; ++i) {
+      const previous = this.ifdRequests[i - 1];
+      const request = (async () => {
+        const offset = i > 0 ? (await previous).nextIFDByteOffset : this.firstIFDOffset;
+        if (i > 0 && offset === 0) {
           throw new GeoTIFFImageIndexError(index);
         }
-        // rethrow anything else
-        throw e;
-      }
+        return this.parser.parseFileDirectoryAt(offset);
+      })();
+      this.ifdRequests[i] = request;
+      request.catch(() => {
+        if (this.ifdRequests[i] === request) {
+          this.ifdRequests.length = i;
+        }
+      });
     }
-    // if the previous IFD was loaded, we can finally fetch the one we are interested in.
-    // we need to wrap this in an IIFE, otherwise this.ifdRequests[index] would be delayed
-    this.ifdRequests[index] = (async () => {
-      const previousPromise = this.ifdRequests[index - 1];
-      if (!previousPromise) {
-        throw new Error('Previous IFD request missing');
-      }
-      const previousIfd = await previousPromise;
-      if (previousIfd.nextIFDByteOffset === 0) {
-        throw new GeoTIFFImageIndexError(index);
-      }
-      return this.parser.parseFileDirectoryAt(previousIfd.nextIFDByteOffset);
-    })();
     return this.ifdRequests[index];
   }
 

@@ -1,11 +1,11 @@
 /** @module geotiffimage */
-import { getFloat16 } from '@petamoriken/float16';
+import { getFloat16, setFloat16 } from '@petamoriken/float16';
 // @ts-expect-error
 import getAttribute from 'xml-utils/get-attribute'; // eslint-disable-line import/extensions
 // @ts-expect-error
 import findTagsByName from 'xml-utils/find-tags-by-name'; // eslint-disable-line import/extensions
 
-import { photometricInterpretations, ExtraSamplesValues } from './globals.js';
+import { photometricInterpretations, ExtraSamplesValues, resolveTag } from './globals.js';
 import { fromWhiteIsZero, fromBlackIsZero, fromPalette, fromCMYK, fromYCbCr, fromCIELab } from './rgb.js';
 import { getDecoder, getDecoderParameters } from './compression/index.js';
 import { resample, resampleInterleaved } from './resample.js';
@@ -18,17 +18,17 @@ import { fetchExact } from './source/fetchexact.js';
 /** @import {ReadRGBOptions} from "./geotiff.js" */
 
 /**
- * @param {Array<number>|TypedArray} array
- * @param {number} start
- * @param {number} end
+ * Unsigned 24-bit samples as GDAL writes and reads them: high byte first in a
+ * little-endian file, low byte first in a big-endian one.
+ * @this {DataView}
+ * @param {number} offset
+ * @param {boolean} littleEndian
  * @returns {number}
  */
-function sum(array, start, end) {
-  let s = 0;
-  for (let i = start; i < end; ++i) {
-    s += array[i];
-  }
-  return s;
+function getUint24(offset, littleEndian) {
+  return littleEndian
+    ? (this.getUint16(offset) << 8) | this.getUint8(offset + 2)
+    : this.getUint16(offset, true) | (this.getUint8(offset + 2) << 16);
 }
 
 /**
@@ -156,8 +156,11 @@ function normalizeArray(inBuffer, format, planarConfiguration, samplesPerPixel, 
           } else if (innerBitOffset + bitsPerSample <= 24) {
             const raw = (view.getUint16(byteOffset) << 8) | (view.getUint8(byteOffset + 2));
             outArray[outIndex] = (raw >> (24 - bitsPerSample) - innerBitOffset) & bitMask;
-          } else {
+          } else if (innerBitOffset + bitsPerSample <= 32) {
             outArray[outIndex] = (view.getUint32(byteOffset) >> (32 - bitsPerSample) - innerBitOffset) & bitMask;
+          } else { // five bytes: more than bitwise operators hold
+            const raw = (view.getUint32(byteOffset) * 256) + view.getUint8(byteOffset + 4);
+            outArray[outIndex] = Math.floor(raw / (2 ** (40 - bitsPerSample - innerBitOffset))) % (2 ** bitsPerSample);
           }
 
           // let outWord = 0;
@@ -239,6 +242,11 @@ class GeoTIFFImage {
     this.planarConfiguration = planarConfiguration;
 
     this.source = source;
+
+    // TIFF 6 default: bilevel.
+    if (!fileDirectory.hasTag('BitsPerSample') && this.getSamplesPerPixel() === 1) {
+      fileDirectory.actualizedFields.set(resolveTag('BitsPerSample'), [1]);
+    }
   }
 
   /**
@@ -337,6 +345,7 @@ class GeoTIFFImage {
   }
 
   /**
+   * Bytes per sample once decoded: packed samples are unpacked to whole words.
    * @param {number} i
    * @returns {number}
    */
@@ -345,7 +354,8 @@ class GeoTIFFImage {
     if (i >= bitsPerSample.length) {
       throw new RangeError(`Sample index ${i} is out of range.`);
     }
-    return Math.ceil(bitsPerSample[i] / 8);
+    const bits = bitsPerSample[i];
+    return bits > 16 && bits < 32 && bits !== 24 ? 4 : Math.ceil(bits / 8);
   }
 
   /**
@@ -363,6 +373,8 @@ class GeoTIFFImage {
           return DataView.prototype.getUint8;
         } else if (bitsPerSample <= 16) {
           return DataView.prototype.getUint16;
+        } else if (bitsPerSample === 24) {
+          return getUint24;
         } else if (bitsPerSample <= 32) {
           return DataView.prototype.getUint32;
         }
@@ -459,10 +471,39 @@ class GeoTIFFImage {
     const bytesPerPixel = (this.planarConfiguration === 2) ? this.getSampleByteSize(sample) : this.getBytesPerPixel();
     const blockBytes = nPixels * bytesPerPixel;
     if (byteCount === 0) {
-      const data = new ArrayBuffer(blockBytes);
-      const view = this.getArrayForSample(sample, data);
-      view.fill(this.getGDALNoData() || 0);
-      return { x, y, sample, data };
+      const block = new Uint8Array(blockBytes);
+      const noData = this.getGDALNoData() ?? 0;
+      if (noData !== 0) {
+        // Encode one pixel as the file would, then repeat it.
+        for (let i = sample, at = 0; at < bytesPerPixel; ++i) {
+          // Some files state one SampleFormat for all samples.
+          const format = /** @type {1|2|3} */ (this.getSampleFormat(i) ?? this.getSampleFormat());
+          const bits = this.getBitsPerSample(i);
+          const fill = format === 3 ? noData : Math.sign(noData) * Math.floor(Math.abs(noData) + 0.5);
+          const value = arrayForType(format, bits, 1);
+          value[0] = fill;
+          if (format !== 3 && value[0] !== fill) { // out of range: clamp, as GDAL does
+            const top = 2 ** ((value.BYTES_PER_ELEMENT * 8) - (format === 2 ? 1 : 0));
+            value[0] = Math.min(Math.max(fill, format === 2 ? -top : 0), top - 1);
+          }
+          if (bits === 24 && format === 1 && value[0] >= 2 ** 24) {
+            throw new RangeError(`NoData value ${noData} cannot be represented in 24-bit samples.`);
+          }
+          if (format === 3 && bits === 16) {
+            setFloat16(new DataView(value.buffer), 0, noData, true);
+          }
+          const bytes = new Uint8Array(value.buffer, 0, this.getSampleByteSize(i));
+          if ((bits === 24) === this.littleEndian && !needsNormalization(format, bits)) {
+            bytes.reverse(); // see getUint24
+          }
+          block.set(bytes, at);
+          at += bytes.length;
+        }
+        for (let n = bytesPerPixel; n < blockBytes; n *= 2) {
+          block.copyWithin(n, 0, n);
+        }
+      }
+      return { x, y, sample, data: block.buffer };
     }
 
     let request;
@@ -560,21 +601,24 @@ class GeoTIFFImage {
       throw new Error('Expected BitsPerSample to be an array or typed array.');
     }
 
+    const sampleOffsets = [0];
+    for (let i = 0; this.planarConfiguration === 1 && i < this.getSamplesPerPixel(); ++i) {
+      sampleOffsets.push(sampleOffsets[i] + this.getSampleByteSize(i));
+    }
+
     /** @type {Array<number>} */
     const srcSampleOffsets = [];
     /** @type {Array<(this: DataView, byteOffset: number, littleEndian: boolean) => number>} */
     const sampleReaders = [];
     for (let i = 0; i < samples.length; ++i) {
-      if (this.planarConfiguration === 1) {
-        srcSampleOffsets.push(sum(/** @type {Array<number>|TypedArray} */ (loadedBitsPerSample), 0, samples[i]) / 8);
-      } else {
-        srcSampleOffsets.push(0);
-      }
+      srcSampleOffsets.push(this.planarConfiguration === 1 ? sampleOffsets[samples[i]] : 0);
       sampleReaders.push(this.getReaderForSample(samples[i]));
     }
 
     const promises = [];
-    const { littleEndian } = this;
+    // normalizeArray writes unpacked samples little-endian, whatever the file's byte order.
+    const littleEndian = this.littleEndian
+      || needsNormalization(/** @type {1|2|3} */ (this.getSampleFormat()), this.getBitsPerSample());
 
     // Fast path, decided once per read: pixels whose samples all share one
     // byte-aligned stored type, read into an output array of exactly that type
@@ -1104,7 +1148,8 @@ class GeoTIFFImage {
     if (!string) {
       return null;
     }
-    return Number(string.substring(0, string.length - 1));
+    // GDAL writes infinities as 'inf' and '-inf'.
+    return Number(string.substring(0, string.length - 1).replace(/inf$/i, 'Infinity'));
   }
 
   /**

@@ -354,13 +354,12 @@ export class ImageFileDirectory {
     }
     const loaderFn = this.deferredFields.get(tag);
     if (loaderFn) {
-      this.deferredFields.delete(tag);
-
       // Set promise BEFORE starting async work to prevent race conditions
       const valuePromise = (async () => {
         try {
           const value = await loaderFn();
           this.actualizedFields.set(tag, value);
+          this.deferredFields.delete(tag); // kept on failure, for a retry
           return value;
         } finally {
           this.deferredFieldsBeingResolved.delete(tag);

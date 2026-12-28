@@ -179,6 +179,9 @@ class Pool {
           if (name) {
             this.coreSent[name] ??= import('./wasm/index.js').then((m) => m.getCoreModule(name)).then((wasmModule) => {
               workerWrappers.forEach((w) => w.worker.postMessage({ name, wasmModule }));
+            }).catch((error) => {
+              delete this.coreSent[name]; // a later read retries
+              throw error;
             });
             await this.coreSent[name];
           }

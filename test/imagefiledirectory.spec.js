@@ -451,15 +451,17 @@ describe('ImageFileDirectory', () => {
     });
 
     it('should handle errors during deferred field loading', async () => {
+      let failures = 1;
       const deferredFields = new Map([[256, async () => {
-        throw new Error('Load failed');
+        if (failures-- > 0) throw new Error('Load failed');
+        return 512;
       }]]);
       const ifd = new ImageFileDirectory(new Map(), deferredFields, new Map(), 0);
 
       await expect(ifd.loadValue(256)).to.be.rejectedWith('Load failed');
-      // Verify the tag is cleaned up after error
-      expect(ifd.deferredFields.has(256)).to.be.false;
       expect(ifd.deferredFieldsBeingResolved.has(256)).to.be.false;
+      // A later call retries
+      expect(await ifd.loadValue(256)).to.equal(512);
     });
 
     it('should work with tag names', async () => {

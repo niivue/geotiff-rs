@@ -158,22 +158,19 @@ export class BlockedSource extends BaseSource {
       await Promise.allSettled(blockRequests);
       await Promise.allSettled(missingRequests);
 
-      // Perform retries if a block was interrupted by a previous signal
-      const abortedBlockRequests = [];
-      const abortedBlockIds = allBlockIds
-        .filter((id) => this.abortedBlockIds.has(id) || (!this.blockCache.has(id) && !this.evictedBlocks.has(id)));
-      abortedBlockIds.forEach((id) => this.blockIdsToFetch.add(id));
-      // start the retry of some blocks if required
-      if (abortedBlockIds.length > 0 && signal && !signal.aborted) {
+      // Retry blocks dropped by another read's abort: join a retry already under
+      // way, else start one. A read with a signal also retries a failure, once.
+      const isLost = (/** @type {number} */ id) => this.abortedBlockIds.has(id)
+        || (!this.blockCache.has(id) && !this.evictedBlocks.has(id));
+      let lost = allBlockIds.filter(isLost);
+      let retryFailed = Boolean(signal);
+      while (lost.length > 0 && !signal?.aborted
+        && (retryFailed || lost.some((id) => this.abortedBlockIds.has(id)))) {
+        retryFailed = false;
+        lost.filter((id) => !this.blockRequests.has(id)).forEach((id) => this.blockIdsToFetch.add(id));
         this.fetchBlocks();
-        for (const blockId of abortedBlockIds) {
-          const block = this.blockRequests.get(blockId);
-          if (!block) {
-            throw new Error(`Block ${blockId} is not in the block requests`);
-          }
-          abortedBlockRequests.push(block);
-        }
-        await Promise.allSettled(abortedBlockRequests);
+        await Promise.allSettled(lost.map((id) => this.blockRequests.get(id)));
+        lost = allBlockIds.filter(isLost);
       }
 
       // throw an  abort error
@@ -198,6 +195,7 @@ export class BlockedSource extends BaseSource {
         if (count === 0) {
           this.pinnedBlockCounts.delete(blockId);
           this.evictedBlocks.delete(blockId);
+          this.abortedBlockIds.delete(blockId);
         } else {
           this.pinnedBlockCounts.set(blockId, count);
         }
@@ -237,13 +235,11 @@ export class BlockedSource extends BaseSource {
               this.blockCache.set(blockId, block);
               this.abortedBlockIds.delete(blockId);
             } catch (err) {
-              if (err instanceof AbortError && err.name === 'AbortError') {
-                // store the signal here, we need it to determine later if an
-                // error was caused by this signal
-                err.signal = signal;
+              if (signal?.aborted) { // fetch rejects with the abort reason, whatever its type
                 this.blockCache.delete(blockId);
                 this.abortedBlockIds.add(blockId);
               } else {
+                this.abortedBlockIds.delete(blockId);
                 throw err;
               }
             } finally {

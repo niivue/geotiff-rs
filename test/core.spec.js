@@ -135,9 +135,9 @@ describe('core fixtures: lossless codecs reject bombs and garbage', () => {
   });
 });
 
-// Minimal little-endian TIFF, one uncompressed strip or tile, for layouts the
+// Minimal TIFF, one uncompressed strip or tile, for layouts the
 // fixture tools cannot write. Values longer than 4 bytes go after the IFD.
-function makeTiff({ width, height, bits, formats, data, tile, byteCount, compression = 1, photometric, strips }) {
+function makeTiff({ width, height, bits, formats, data, tile, byteCount, compression = 1, photometric, strips, littleEndian = true, omit }) {
   const spp = bits.length;
   const payload = strips ? Buffer.concat(strips) : data;
   const stripCounts = strips ? strips.map((s) => s.length) : [byteCount ?? data.length];
@@ -146,17 +146,17 @@ function makeTiff({ width, height, bits, formats, data, tile, byteCount, compres
     [277, 3, [spp]], [284, 3, [strips ? 2 : 1]], [339, 3, formats],
     ...(tile ? [[322, 3, [tile]], [323, 3, [tile]], [324, 4, [0]], [325, 4, [byteCount ?? data.length]]]
       : [[273, 4, stripCounts.map(() => 0)], [278, 3, [height]], [279, 4, stripCounts]]),
-  ].sort((a, b) => a[0] - b[0]);
+  ].filter(([tag]) => tag !== omit).sort((a, b) => a[0] - b[0]);
   const ifdSize = 2 + (12 * entries.length) + 4;
   const extra = entries.filter(([, type, v]) => v.length * (type === 3 ? 2 : 4) > 4);
   const extraSize = extra.reduce((n, [, type, v]) => n + (v.length * (type === 3 ? 2 : 4)), 0);
   const dataStart = 8 + ifdSize + extraSize;
   const buf = new ArrayBuffer(dataStart + payload.length);
   const dv = new DataView(buf);
-  dv.setUint16(0, 0x4949, true);
-  dv.setUint16(2, 42, true);
-  dv.setUint32(4, 8, true);
-  dv.setUint16(8, entries.length, true);
+  dv.setUint16(0, littleEndian ? 0x4949 : 0x4D4D);
+  dv.setUint16(2, 42, littleEndian);
+  dv.setUint32(4, 8, littleEndian);
+  dv.setUint16(8, entries.length, littleEndian);
   let extraAt = 8 + ifdSize;
   entries.forEach(([tag, type, v], i) => {
     let values = v;
@@ -166,20 +166,71 @@ function makeTiff({ width, height, bits, formats, data, tile, byteCount, compres
     }
     const o = 10 + (i * 12);
     const size = type === 3 ? 2 : 4;
-    dv.setUint16(o, tag, true);
-    dv.setUint16(o + 2, type, true);
-    dv.setUint32(o + 4, values.length, true);
+    dv.setUint16(o, tag, littleEndian);
+    dv.setUint16(o + 2, type, littleEndian);
+    dv.setUint32(o + 4, values.length, littleEndian);
     let at = o + 8;
     if (values.length * size > 4) {
-      dv.setUint32(at, extraAt, true);
+      dv.setUint32(at, extraAt, littleEndian);
       at = extraAt;
       extraAt += values.length * size;
     }
-    values.forEach((x, k) => (size === 2 ? dv.setUint16(at + (k * 2), x, true) : dv.setUint32(at + (k * 4), x, true)));
+    values.forEach((x, k) => (size === 2 ? dv.setUint16(at + (k * 2), x, littleEndian) : dv.setUint32(at + (k * 4), x, littleEndian)));
   });
   new Uint8Array(buf, dataStart).set(payload);
   return fromArrayBuffer(buf);
 }
+
+describe('core: packed samples', () => {
+  it('unpacks 12-bit RGB alike in both byte orders', async () => {
+    for (const littleEndian of [true, false]) {
+      const image = await (await makeTiff({ width: 2, height: 1, bits: [12, 12, 12], formats: [1, 1, 1], data: [0x3E, 0x8F, 0xFF, 0x00, 0x10, 0x02, 0x00, 0x30, 0x04], littleEndian })).getImage(0);
+      expect(Array.from(await image.readRasters({ interleave: true }))).to.deep.equal([1000, 4095, 1, 2, 3, 4]);
+    }
+  });
+
+  it('reads 20-, 24- and 30-bit integers as GDAL writes them', async () => {
+    // Strips of `gdal_create -outsize 4 1 -ot UInt32 -burn 66051 -co NBITS= -co ENDIANNESS=` (GDAL 3.13.3).
+    for (const [bits, hex, bigEndianHex = hex] of [
+      [20, '10203102031020310203'],
+      [24, '010203010203010203010203', '030201030201030201030201'],
+      [30, '0004080c00102030004080c0010203'],
+    ]) {
+      for (const littleEndian of [true, false]) {
+        const data = Buffer.from(littleEndian ? hex : bigEndianHex, 'hex');
+        const image = await (await makeTiff({ width: 4, height: 1, bits: [bits], formats: [1], data, littleEndian })).getImage(0);
+        expect(Array.from(await image.readRasters({ interleave: true }))).to.deep.equal([66051, 66051, 66051, 66051]);
+      }
+    }
+  });
+
+  it('fills empty tiles with nodata in the file byte order', async () => {
+    for (const littleEndian of [true, false]) {
+      for (const [bits, format, noData, want = noData] of [
+        [8, 1, 1.75, 2], [16, 2, -1.5, -2],
+        [16, 1, 1000], [16, 1, -9999, 0], [20, 1, 1000], [24, 1, 1000], [16, 3, -9], [32, 3, NaN],
+      ]) {
+        const image = await (await makeTiff({ width: 3, height: 1, bits: [bits], formats: [format], data: [], littleEndian })).getImage(0);
+        image.fileDirectory.actualizedFields.set(42113, `${noData}\0`);
+        expect(Array.from(await image.readRasters({ interleave: true }))).to.deep.equal([want, want, want]);
+      }
+    }
+    const image24 = await (await makeTiff({ width: 2, height: 1, bits: [24], formats: [1], data: [] })).getImage(0);
+    image24.fileDirectory.actualizedFields.set(42113, '16777216\0');
+    let err;
+    try {
+      await image24.readRasters({ interleave: true });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).to.be.instanceOf(RangeError);
+  });
+
+  it('reads a file without BitsPerSample as bilevel', async () => {
+    const image = await (await makeTiff({ width: 4, height: 1, bits: [1], formats: [1], data: [0xA0], omit: 258 })).getImage(0);
+    expect(Array.from(await image.readRasters({ interleave: true }))).to.deep.equal([1, 0, 1, 0]);
+  });
+});
 
 describe('core: fast copy keeps upstream semantics', () => {
   it('rejects a decoded tile shorter than the window, as upstream', async () => {
@@ -599,6 +650,26 @@ describe('core: release audit regressions', () => {
     await pending;
     expect(source.pinnedBlockCounts.size).to.equal(0);
     expect(source.evictedBlocks.size).to.equal(0);
+  });
+
+  it('clears abortedBlockIds when the last reader releases its pin', async () => {
+    const { BlockedSource } = await import('../dist-module/source/blockedsource.js');
+    const { BaseSource } = await import('../dist-module/source/basesource.js');
+    class AbortableSource extends BaseSource {
+      fetchSlice(_slice, signal) {
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+        });
+      }
+    }
+    const source = new BlockedSource(new AbortableSource(), { blockSize: 4, cacheSize: 2 });
+    const ac = new AbortController();
+    const pending = source.fetch([{ offset: 0, length: 16 }], ac.signal);
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort();
+    await pending.catch(() => {});
+    expect(source.pinnedBlockCounts.size).to.equal(0);
+    expect(source.abortedBlockIds.size).to.equal(0);
   });
 
   it('keeps interleaved output type consistent across full and cropped planar mixed-format reads', async () => {

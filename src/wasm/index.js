@@ -39,6 +39,9 @@ export function getCoreModule(name = 'core') {
     const stream = new Blob([gzipped]).stream().pipeThrough(new DecompressionStream('gzip'));
     // Async compile: browsers refuse synchronous compiles of large modules on the main thread.
     return new Response(stream).arrayBuffer().then((bytes) => WebAssembly.compile(bytes));
+  }).catch((error) => {
+    delete compiled[name]; // a later read retries
+    throw error;
   });
   return /** @type {Promise<WebAssembly.Module>} */ (compiled[name]);
 }
@@ -59,7 +62,11 @@ export function setCoreModule(name, module) {
 export function getCore(name = 'core') {
   instances[name] ??= getCoreModule(name)
     .then((module) => WebAssembly.instantiate(module))
-    .then((instance) => /** @type {CoreExports} */ (/** @type {unknown} */ (instance.exports)));
+    .then((instance) => /** @type {CoreExports} */ (/** @type {unknown} */ (instance.exports)))
+    .catch((error) => {
+      delete instances[name];
+      throw error;
+    });
   return /** @type {Promise<CoreExports>} */ (instances[name]);
 }
 
